@@ -9,7 +9,9 @@ GPT 账号管家 · 本地中转服务
 2. POST /api/image-gen    —— 在线生图：用页面提交的账号 Token 调用 ChatGPT 网页版生图，返回图片（base64）
 3. POST /api/chat         —— 在线对话：用页面提交的账号 Token 调 ChatGPT 网页版文本对话（用于提示词优化）
 4. POST /api/memory-set   —— 关闭/开启账号记忆（ChatGPT 设置中的「记忆」与「搜索中使用记忆」）
-5. GET  /ping             —— 健康检查
+5. POST /api/token-refresh —— 用账号密码 + 2FA 自动登录 OpenAI，换新 accessToken（需要可选依赖 curl_cffi）
+6. POST /api/install-dep  —— 自动安装可选依赖 curl_cffi
+7. GET  /ping             —— 健康检查
 
 特点：
 - 只监听本机 127.0.0.1，不对局域网/外网开放；
@@ -28,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
@@ -642,7 +645,694 @@ def chat_complete(token, prompt):
 
 
 # ======================================================================
-# 三、本地 HTTP 服务
+# 三、账号密码 + 2FA 协议登录，自动换新 Token（需要可选依赖 curl_cffi）
+# ======================================================================
+try:
+    from curl_cffi import requests as _cffi_requests  # noqa
+    CURL_CFFI_OK = True
+except Exception:
+    _cffi_requests = None
+    CURL_CFFI_OK = False
+
+AUTH_ORIGIN = "https://auth.openai.com"
+SENTINEL_ORIGIN = "https://sentinel.openai.com"
+SENTINEL_REQ_URL = SENTINEL_ORIGIN + "/backend-api/sentinel/req"
+DEFAULT_SENTINEL_SV = "20260219f9f6"
+SESSION_COOKIE_NAME = "__Secure-next-auth.session-token"
+AUTH_SESSION_COOKIE_NAME = "oai-client-auth-session"
+CALLBACK_PATH = "/api/auth/callback/openai"
+FLOW_AUTHORIZE_CONTINUE = "authorize_continue"
+FLOW_PASSWORD_VERIFY = "password_verify"
+FLOW_MFA_VERIFY = "mfa_verify"
+LOGIN_IMPERSONATE = "chrome151_macos"
+LOGIN_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36")
+LOGIN_SEC_CH_UA = '"Google Chrome";v="151", "Chromium";v="151", "Not_A Brand";v="24"'
+_LOGIN_RETRYABLE_STATUS = {403, 408, 425, 429, 500, 502, 503, 504}
+_CF_MARKERS = ("just a moment", "cf-chl", "verify you are human", "attention required")
+
+
+class _RenewError(Exception):
+    def __init__(self, code, message, retryable=False):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = bool(retryable)
+
+
+def _totp_now(secret):
+    """Base32 TOTP，30 秒步长，6 位数字。"""
+    import base64 as _b64
+    import hashlib as _hash
+    import hmac as _hmac
+    import struct as _struct
+    s = "".join(str(secret or "").split()).upper().replace("-", "")
+    if not s:
+        raise _RenewError("totp_missing", "未配置 2FA 密钥，无法生成验证码")
+    try:
+        key = _b64.b32decode(s + "=" * (-len(s) % 8), casefold=True)
+    except Exception:
+        raise _RenewError("totp_invalid", "2FA 密钥格式无效，无法生成验证码")
+    counter = int(time.time() // 30)
+    msg = _struct.pack(">Q", counter)
+    digest = _hmac.new(key, msg, _hash.sha1).digest()
+    o = digest[19] & 0x0F
+    code = (int.from_bytes(digest[o:o + 4], "big") & 0x7FFFFFFF) % 1000000
+    return "%06d" % code
+
+
+def _imul(a, b):
+    return (int(a) * int(b)) & 0xFFFFFFFF
+
+
+def _fnv1a(text):
+    h = 2166136261
+    for ch in text:
+        h ^= ord(ch)
+        h = _imul(h, 16777619)
+    h ^= h >> 16
+    h = _imul(h, 2246822507)
+    h ^= h >> 13
+    h = _imul(h, 3266489909)
+    h ^= h >> 16
+    return format(h & 0xFFFFFFFF, "08x")
+
+
+def _js_date_string():
+    """模拟日区浏览器 new Date().toString() 的输出。"""
+    tz = timezone(timedelta(minutes=540))
+    now = datetime.now(tz)
+    return now.strftime("%a %b %d %Y %H:%M:%S GMT+0900 (Japan Standard Time)")
+
+
+_SCRIPT_SAMPLES = [
+    "https://sentinel.openai.com/sentinel/" + DEFAULT_SENTINEL_SV + "/sdk.js",
+    "https://chatgpt.com/cdn-cgi/challenge-platform/scripts/jsd/api.js?onload=jsdOnload",
+    "https://accounts.google.com/gsi/client",
+]
+_DOC_KEYS = ["currentScript", "scripts", "cookie", "URL", "documentURI", "referrer", "title",
+             "characterSet", "charset", "compatMode", "contentType", "readyState", "visibilityState",
+             "hidden", "hasFocus", "documentElement", "body", "addEventListener", "removeEventListener",
+             "querySelector", "querySelectorAll", "getElementById", "getElementsByTagName", "createElement"]
+_WIN_KEYS = ["window", "self", "top", "parent", "frames", "navigator", "screen", "location",
+             "localStorage", "sessionStorage", "history", "innerWidth", "innerHeight", "outerWidth",
+             "outerHeight", "devicePixelRatio", "chrome", "performance", "crypto", "TextEncoder",
+             "URL", "URLSearchParams", "AbortController", "locationbar", "scrollX", "scrollY",
+             "ondevicemotion", "requestAnimationFrame", "queueMicrotask", "onfocus", "onblur", "onpageshow"]
+_NAV_SAMPLES = ["getBattery-function getBattery() { [native code] }",
+                "javaEnabled-function javaEnabled() { [native code] }",
+                "sendBeacon-function sendBeacon() { [native code] }",
+                "gpu-[object GPU]"]
+_SCREENS = [(1680, 1050, 6), (1440, 900, 8), (1512, 982, 8), (1920, 1080, 8), (2056, 1329, 12)]
+
+
+def _build_config(attempt, elapsed_ms, sentinel_sid, device_id):
+    sw, sh, cores = random.choice(_SCREENS)
+    perf_now = random.uniform(1000, 8000)
+    time_origin = time.time() * 1000 - perf_now
+    react_key = "cookie"
+    return [
+        sw + sh,
+        _js_date_string(),
+        4294967296,
+        attempt,
+        UA,
+        random.choice(_SCRIPT_SAMPLES),
+        "",
+        "en-US",
+        "en-US,en",
+        round(elapsed_ms) if elapsed_ms else random.randint(1, 100),
+        random.choice(_NAV_SAMPLES),
+        react_key,
+        random.choice(_WIN_KEYS),
+        round(perf_now, 10),
+        str(sentinel_sid or device_id),
+        "",
+        cores,
+        round(time_origin, 1),
+        0, 0, 0, 0, 0, 0, 1,
+    ]
+
+
+def _encode_config(config):
+    return base64.b64encode(json.dumps(config, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii")
+
+
+def _requirements_token(device_id, sentinel_sid=""):
+    return "gAAAAAC" + _encode_config(_build_config(1, 0, sentinel_sid, device_id)) + "~S"
+
+
+def _solve_pow(seed, difficulty, device_id, sentinel_sid="", max_attempts=500000):
+    if not seed or not difficulty:
+        raise _RenewError("pow_missing", "sentinel 挑战缺少 seed/difficulty", retryable=True)
+    diff_len = len(str(difficulty))
+    config = _build_config(0, 0, sentinel_sid, device_id)
+    started = time.time() * 1000
+    for i in range(max_attempts):
+        config[3] = i
+        config[9] = round(time.time() * 1000 - started)
+        encoded = _encode_config(config)
+        if _fnv1a(seed + encoded)[:diff_len] <= str(difficulty):
+            return encoded + "~S"
+    raise _RenewError("pow_failed", "PoW 在 %d 次尝试内未求解" % max_attempts, retryable=True)
+
+
+def _sentinel_headers_result(challenge, flow, device_id, sentinel_sid=""):
+    challenge = challenge or {}
+    token = str(challenge.get("token") or "")
+    pow_data = challenge.get("proofofwork") if isinstance(challenge.get("proofofwork"), dict) else {}
+    if pow_data.get("required"):
+        answer = _solve_pow(str(pow_data.get("seed") or ""), str(pow_data.get("difficulty") or ""), device_id, sentinel_sid)
+        proof = "gAAAAAB" + answer
+    else:
+        proof = _requirements_token(device_id, sentinel_sid)
+    payload = {"p": proof, "t": "", "c": token, "id": device_id, "flow": flow}
+    so = challenge.get("so") if isinstance(challenge.get("so"), dict) else None
+    if so:
+        payload["so"] = str(so.get("dx") or so.get("token") or "")
+    header = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    so_header = ""
+    if payload.get("so"):
+        so_header = json.dumps({"so": payload["so"], "c": token, "id": device_id, "flow": flow}, separators=(",", ":"))
+    return header, so_header
+
+
+def _cf_page(text):
+    low = str(text or "")[:4000].lower()
+    return any(m in low for m in _CF_MARKERS)
+
+
+def _err_code_of(body):
+    try:
+        j = json.loads(body or "")
+    except Exception:
+        return ""
+    if not isinstance(j, dict):
+        return ""
+    err = j.get("error")
+    if isinstance(err, dict):
+        return str(err.get("code") or "")
+    return str(j.get("code") or j.get("error_code") or "")
+
+
+def _json_of(resp):
+    try:
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _page_type(payload):
+    """从 authorize/continue 类响应中提取下一步页面类型。"""
+    if not isinstance(payload, dict):
+        return ""
+    containers = [payload]
+    if isinstance(payload.get("data"), dict):
+        containers.append(payload["data"])
+    urls = []
+    for c in containers:
+        page = c.get("page")
+        if isinstance(page, dict):
+            t = str(page.get("type") or "").strip().lower()
+            if t:
+                return t.replace("-", "_").replace("/", "_")
+            pp = page.get("payload")
+            if isinstance(pp, dict) and isinstance(pp.get("url"), str):
+                urls.append(pp["url"])
+        pt = str(c.get("page_type") or "")
+        if pt:
+            return pt.replace("-", "_").replace("/", "_")
+        for k in ("continue_url", "redirect_url", "url", "next", "location"):
+            if isinstance(c.get(k), str):
+                urls.append(c[k])
+    target = " ".join(u.lower() for u in urls if u)
+    if "log-in/password" in target or "login/password" in target:
+        return "login_password"
+    if "email-verification" in target or "email-otp" in target:
+        return "email_otp_verification"
+    if "mfa" in target or "2fa" in target:
+        return "mfa_challenge"
+    if "workspace" in target:
+        return "workspace_select"
+    if CALLBACK_PATH in target:
+        return "callback"
+    return ""
+
+
+def _next_hop(*payloads):
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        for container in (payload, payload.get("data") if isinstance(payload.get("data"), dict) else None):
+            if not isinstance(container, dict):
+                continue
+            for key in ("continue_url", "redirect_url", "url", "next", "location"):
+                v = container.get(key)
+                if isinstance(v, str) and v.startswith(("http://", "https://", "/")):
+                    return v
+            page = container.get("page")
+            if isinstance(page, dict) and isinstance(page.get("payload"), dict):
+                u = page["payload"].get("url")
+                if isinstance(u, str) and u.startswith(("http://", "https://", "/")):
+                    return u
+    return ""
+
+
+def _totp_factor_id(*payloads):
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        page = payload.get("page")
+        if not isinstance(page, dict) or not isinstance(page.get("payload"), dict):
+            continue
+        pp = page["payload"]
+        fid = str(pp.get("factor_id") or "").strip()
+        if fid:
+            return fid
+        for item in pp.get("factors") or []:
+            if isinstance(item, dict) and str(item.get("factor_type") or item.get("type") or "").lower() == "totp":
+                fid = str(item.get("id") or item.get("factor_id") or "").strip()
+                if fid:
+                    return fid
+    for payload in payloads:
+        if not isinstance(payload, (dict, list)):
+            continue
+        stack = [payload]
+        while stack:
+            v = stack.pop(0)
+            if isinstance(v, dict):
+                if str(v.get("factor_type") or v.get("type") or "").lower() == "totp":
+                    fid = str(v.get("factor_id") or v.get("id") or "").strip()
+                    if fid:
+                        return fid
+                stack.extend(x for x in v.values() if isinstance(x, (dict, list)))
+            elif isinstance(v, list):
+                stack.extend(x for x in v if isinstance(x, (dict, list)))
+    return ""
+
+
+def _collect_session_token(jar):
+    direct = ""
+    chunks = {}
+    try:
+        cookies = list(jar)
+    except Exception:
+        cookies = []
+    for cookie in cookies:
+        name = str(getattr(cookie, "name", "") or "")
+        value = str(getattr(cookie, "value") or "")
+        if not name or not value:
+            continue
+        if name == SESSION_COOKIE_NAME:
+            direct = value
+        elif name.startswith(SESSION_COOKIE_NAME + "."):
+            suffix = name[len(SESSION_COOKIE_NAME) + 1:]
+            if suffix.isdigit():
+                chunks[int(suffix)] = value
+    if chunks:
+        return "".join(chunks[i] for i in sorted(chunks))
+    return direct
+
+
+def _login_session(proxy, timeout=30):
+    """一个 curl_cffi 会话（Chrome TLS 指纹），并设置 oai-did Cookie。"""
+    sess = _cffi_requests.Session(impersonate=LOGIN_IMPERSONATE)
+    sess.timeout = timeout
+    if proxy:
+        sess.proxies = {"http": proxy, "https": proxy}
+    device_id = str(uuid.uuid4())
+    sentinel_sid = str(uuid.uuid4())
+    auth_logging_id = str(uuid.uuid4())
+    for domain in ("chatgpt.com", "auth.openai.com", "sentinel.openai.com"):
+        try:
+            sess.cookies.set("oai-did", device_id, domain=domain, path="/")
+        except Exception:
+            pass
+    return sess, device_id, sentinel_sid, auth_logging_id
+
+
+class _LoginCtx(object):
+    """登录流程的请求封装：统一 UA / referer / sentinel / 错误分类。"""
+
+    def __init__(self, sess, device_id, sentinel_sid, proxy, timeout=30):
+        self.s = sess
+        self.device_id = device_id
+        self.sentinel_sid = sentinel_sid
+        self.proxy = proxy
+        self.timeout = timeout
+
+    def _base_headers(self):
+        return {
+            "user-agent": LOGIN_UA,
+            "accept-language": "en-US,en;q=0.9",
+            "sec-ch-ua": LOGIN_SEC_CH_UA,
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"macOS"',
+        }
+
+    def _nextauth_headers(self, referer="https://chatgpt.com/", form=False):
+        h = self._base_headers()
+        h.update({
+            "accept": "*/*",
+            "content-type": "application/x-www-form-urlencoded" if form else "application/json",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+            "referer": referer,
+            "priority": "u=1, i",
+        })
+        return h
+
+    def _auth_headers(self, referer):
+        h = self._base_headers()
+        h.update({
+            "accept": "application/json",
+            "content-type": "application/json",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+            "referer": referer,
+            "origin": AUTH_ORIGIN,
+            "priority": "u=1, i",
+        })
+        return h
+
+    def _nav_headers(self, referer, same_origin):
+        h = self._base_headers()
+        h.update({
+            "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "sec-fetch-site": "same-origin" if same_origin else "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+            "sec-fetch-user": "?1",
+            "referer": referer,
+            "priority": "u=0, i",
+            "upgrade-insecure-requests": "1",
+        })
+        return h
+
+    def _sentinel_headers(self):
+        return {
+            "user-agent": UA,
+            "accept": "*/*",
+            "content-type": "text/plain;charset=UTF-8",
+            "origin": SENTINEL_ORIGIN,
+            "referer": SENTINEL_ORIGIN + "/backend-api/sentinel/frame.html?sv=" + DEFAULT_SENTINEL_SV,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+            "priority": "u=1, i",
+        }
+
+    def req(self, method, url, headers=None, data=None, allow_redirects=True):
+        try:
+            return self.s.request(method.upper(), url, headers=headers, data=data,
+                                  timeout=self.timeout, allow_redirects=allow_redirects)
+        except Exception as e:
+            text = "%s: %s" % (type(e).__name__, e)
+            low = text.lower()
+            retryable = any(k in low for k in ("timeout", "timed out", "proxy", "connection", "ssl", "tls", "reset", "refused", "curl: ("))
+            raise _RenewError("proxy_error", "网络/代理请求失败: " + text, retryable=retryable)
+
+    def _raise(self, resp, step, extra_retry=False):
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status in (200, 201, 204):
+            return
+        body = str(getattr(resp, "text", "") or "")
+        if _cf_page(body):
+            raise _RenewError("challenge_blocked", "%s 被 Cloudflare 安全校验拦截 (HTTP %d)" % (step, status), retryable=True)
+        code = _err_code_of(body)
+        retryable = status in _LOGIN_RETRYABLE_STATUS or extra_retry
+        detail = "%s 失败 HTTP %d" % (step, status)
+        if code:
+            detail += " error=" + code
+        snippet = " ".join(body.split())[:200]
+        if snippet:
+            detail += ": " + snippet
+        if code in ("invalid_credentials", "wrong_password", "incorrect_password", "invalid_password"):
+            raise _RenewError("password_incorrect", "账号或密码不正确（" + step + "）", retryable=False)
+        if code in ("rate_limit_exceeded", "too_many_requests"):
+            raise _RenewError("rate_limited", detail, retryable=True)
+        if code == "invalid_state":
+            raise _RenewError("invalid_state", detail, retryable=True)
+        raise _RenewError("http_%d" % status, detail, retryable=retryable)
+
+    def sentinel_token(self, flow):
+        p = _requirements_token(self.device_id, self.sentinel_sid)
+        body = json.dumps({"p": p, "id": self.device_id, "flow": flow}, separators=(",", ":"))
+        resp = self.req("POST", SENTINEL_REQ_URL, self._sentinel_headers(), data=body, allow_redirects=True)
+        self._raise(resp, "sentinel/" + flow, extra_retry=True)
+        challenge = _json_of(resp)
+        if not isinstance(challenge, dict):
+            raise _RenewError("invalid_json", "sentinel 响应不是 JSON", retryable=True)
+        ts = challenge.get("turnstile") if isinstance(challenge.get("turnstile"), dict) else {}
+        if ts.get("required") and not (ts.get("dx") or ts.get("token")):
+            raise _RenewError("turnstile_required", "sentinel 要求交互式人机校验，协议通道无法完成", retryable=False)
+        header, so_header = _sentinel_headers_result(challenge, flow, self.device_id, self.sentinel_sid)
+        return header, so_header
+
+    def post_auth_json(self, url, payload, referer, flow=None, step=""):
+        headers = self._auth_headers(referer)
+        if flow:
+            header, so_header = self.sentinel_token(flow)
+            headers["openai-sentinel-token"] = header
+            if so_header:
+                headers["openai-sentinel-so-token"] = so_header
+        resp = self.req("POST", url, headers, json.dumps(payload, separators=(",", ":")), allow_redirects=False)
+        self._raise(resp, step or url)
+        return resp
+
+
+def _resolve_url(url, base=AUTH_ORIGIN):
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if text.startswith("/"):
+        return base + text
+    return text
+
+
+def token_renew(email, password, secret, proxy=None):
+    """完整协议登录：邮箱 + 密码 + TOTP → 新的 accessToken。"""
+    if not CURL_CFFI_OK:
+        return {"ok": False, "code": "need_install",
+                "message": "缺少可选依赖 curl_cffi，请先安装（用于模拟浏览器 TLS 指纹）"}
+    email = str(email or "").strip()
+    password = str(password or "")
+    secret = str(secret or "").strip()
+    if not email or "@" not in email or any(c in email for c in "\r\n"):
+        return {"ok": False, "code": "bad_email", "message": "账号邮箱缺失或格式不正确"}
+    if not password:
+        return {"ok": False, "code": "password_missing", "message": "该账号没有保存密码，无法自动登录"}
+    if proxy is None:
+        proxy = PROXY or ""
+
+    sess, device_id, sentinel_sid, auth_logging_id = _login_session(proxy)
+    ctx = _LoginCtx(sess, device_id, sentinel_sid, proxy)
+    try:
+        # 1. NextAuth 预热 + CSRF
+        resp = ctx.req("GET", "https://chatgpt.com/api/auth/providers", ctx._nextauth_headers())
+        ctx._raise(resp, "获取 providers", extra_retry=True)
+        resp = ctx.req("GET", "https://chatgpt.com/api/auth/csrf", ctx._nextauth_headers())
+        ctx._raise(resp, "获取 CSRF", extra_retry=True)
+        csrf = str(_json_of(resp).get("csrfToken") or "")
+        if not csrf:
+            raise _RenewError("csrf_missing", "CSRF 响应缺少 csrfToken", retryable=True)
+
+        # 2. signin/openai → authorize URL（先预热 chatgpt.com 登录页拿 Cloudflare Cookie）
+        try:
+            ctx.req("GET", "https://chatgpt.com/auth/login",
+                    ctx._nav_headers("https://chatgpt.com/", True), allow_redirects=True)
+        except _RenewError:
+            pass
+        query = urllib.parse.urlencode({
+            "prompt": "login",
+            "ext-oai-did": device_id,
+            "auth_session_logging_id": auth_logging_id,
+            "ext-passkey-client-capabilities": "11111",
+            "screen_hint": "login_or_signup",
+            "login_hint": email,
+        })
+        headers = ctx._nextauth_headers(form=True)
+        headers["origin"] = "https://chatgpt.com"
+        resp = ctx.req("POST", "https://chatgpt.com/api/auth/signin/openai?" + query, headers,
+                       urllib.parse.urlencode({"callbackUrl": "https://chatgpt.com/", "csrfToken": csrf, "json": "true"}),
+                       allow_redirects=False)
+        ctx._raise(resp, "发起 signin/openai", extra_retry=True)
+        authorize_url = str(_json_of(resp).get("url") or "")
+        if not authorize_url:
+            raise _RenewError("authorize_missing", "signin/openai 未返回 authorize URL", retryable=True)
+
+        # 3. 跟随 authorize 重定向建立 auth 会话 Cookie（不抓取 HTML 页面）
+        landing = ""
+        for attempt in range(4):
+            resp = ctx.req("GET", authorize_url, ctx._nav_headers("https://chatgpt.com/", False), allow_redirects=False)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            location = str(getattr(resp, "headers", {}).get("location") or getattr(resp, "headers", {}).get("Location") or "")
+            if status in (301, 302, 303, 307, 308) and location:
+                landing = _resolve_url(location)
+                break
+            if status in (200, 201, 204):
+                landing = str(getattr(resp, "url", "") or authorize_url)
+                break
+            if attempt < 3 and status in _LOGIN_RETRYABLE_STATUS:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            ctx._raise(resp, "跟随 authorize", extra_retry=True)
+
+        # 4. 提交邮箱
+        resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/authorize/continue",
+                                  {"username": {"kind": "email", "value": email}},
+                                  referer=AUTH_ORIGIN + "/log-in", flow=FLOW_AUTHORIZE_CONTINUE,
+                                  step="authorize/continue")
+        email_payload = _json_of(resp)
+        page = _page_type(email_payload) or _page_type({"url": landing})
+        if page in ("add_phone", "add_phone_required"):
+            raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
+        if page == "email_otp_verification":
+            methods = []
+            try:
+                methods = (email_payload.get("page") or {}).get("payload", {}).get("login_methods") or []
+            except Exception:
+                methods = []
+            has_password = any(isinstance(m, dict) and str(m.get("type") or "").lower() == "password" for m in methods)
+            if not has_password:
+                raise _RenewError("password_flow_unavailable", "该账号只提供邮箱验证码登录，未开放密码通道", retryable=False)
+
+        # 5. 提交密码
+        resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/password/verify", {"password": password},
+                                  referer=AUTH_ORIGIN + "/log-in/password", flow=FLOW_PASSWORD_VERIFY,
+                                  step="password/verify")
+        pwd_payload = _json_of(resp)
+        pwd_page = _page_type(pwd_payload)
+        if pwd_page in ("add_phone", "add_phone_required"):
+            raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
+
+        # 6. TOTP 2FA
+        factor_id = _totp_factor_id(pwd_payload)
+        verified = pwd_payload
+        if factor_id:
+            code = _totp_now(secret)
+            try:
+                ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/mfa/issue_challenge",
+                                   {"id": factor_id, "type": "totp", "force_fresh_challenge": False},
+                                   referer=AUTH_ORIGIN + "/", step="mfa/issue_challenge")
+            except _RenewError:
+                pass
+            resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/mfa/verify",
+                                      {"id": factor_id, "type": "totp", "code": code},
+                                      referer=AUTH_ORIGIN + "/mfa", flow=FLOW_MFA_VERIFY, step="mfa/verify")
+            verified = _json_of(resp)
+        elif pwd_page in ("mfa_challenge", "mfa_verify", "2fa"):
+            raise _RenewError("totp_factor_missing", "该账号开启了 2FA，但未保存 2FA 密钥，无法生成验证码", retryable=False)
+
+        # 7. workspace 选择（团队号）
+        if _page_type(verified) == "workspace_select" or "workspace/select" in (_next_hop(verified) or ""):
+            ws_id = ""
+            try:
+                raw = ""
+                for cookie in sess.cookies.jar:
+                    if str(getattr(cookie, "name", "") or "") == AUTH_SESSION_COOKIE_NAME:
+                        raw = str(getattr(cookie, "value") or "")
+                        break
+                if raw:
+                    seg = raw.split(".")[0] + "=" * (-len(raw.split(".")[0]) % 4)
+                    payload = json.loads(base64.urlsafe_b64decode(seg))
+                    wl = payload.get("workspaces") or []
+                    if isinstance(wl, list) and wl and isinstance(wl[0], dict):
+                        ws_id = str(wl[0].get("id") or "")
+            except Exception:
+                ws_id = ""
+            if not ws_id:
+                raise _RenewError("workspace_missing", "需要选择 workspace，但无法从 Cookie 中解析", retryable=False)
+            resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/workspace/select", {"workspace_id": ws_id},
+                                      referer=AUTH_ORIGIN + "/sign-in-with-chatgpt/consent", step="workspace/select")
+            merged = dict(verified)
+            merged.update(_json_of(resp) or {})
+            loc = ""
+            try:
+                loc = str(getattr(resp, "headers", {}).get("location") or "")
+            except Exception:
+                pass
+            if loc:
+                merged["continue_url"] = _resolve_url(loc)
+            verified = merged
+
+        # 8. 逐跳跟随到 NextAuth 回调
+        hop = _next_hop(verified, pwd_payload)
+        if not hop:
+            raise _RenewError("next_hop_missing", "登录流程未返回下一步地址", retryable=False)
+        current = _resolve_url(hop)
+        callback_url = ""
+        for _hop in range(12):
+            if CALLBACK_PATH in current and current.startswith("https://chatgpt.com"):
+                callback_url = current
+                break
+            host = urlparse(current).netloc.lower()
+            resp = ctx.req("GET", current, ctx._nav_headers("https://chatgpt.com/", host.endswith("auth.openai.com")),
+                           allow_redirects=False)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            location = str(getattr(resp, "headers", {}).get("location") or getattr(resp, "headers", {}).get("Location") or "")
+            if location:
+                nxt = _resolve_url(location)
+                if CALLBACK_PATH in nxt:
+                    callback_url = nxt
+                    break
+                current = nxt
+                continue
+            if status in (200, 201, 204):
+                raise _RenewError("callback_interrupted", "回调跟随中断（停在 " + (urlparse(current).path or "/") + "）", retryable=False)
+            ctx._raise(resp, "回调跟随", extra_retry=True)
+            raise _RenewError("callback_interrupted", "回调跟随中断 HTTP %d" % status, retryable=False)
+        if not callback_url:
+            raise _RenewError("callback_interrupted", "回调跟随超过 12 跳", retryable=False)
+
+        # 9. 消费回调，NextAuth 下发会话 Cookie
+        resp = ctx.req("GET", callback_url, ctx._nav_headers(AUTH_ORIGIN + "/", False), allow_redirects=True)
+        ctx._raise(resp, "消费回调", extra_retry=True)
+
+        # 10. 读取 session，拿 accessToken
+        session_token = _collect_session_token(sess.cookies.jar)
+        if not session_token:
+            raise _RenewError("cookie_missing", "登录完成后未拿到 session Cookie", retryable=False)
+        resp = ctx.req("GET", "https://chatgpt.com/api/auth/session", ctx._nextauth_headers(), allow_redirects=True)
+        ctx._raise(resp, "读取 session", extra_retry=True)
+        data = _json_of(resp)
+        new_token = str(data.get("accessToken") or "")
+        if not new_token:
+            raise _RenewError("session_missing", "session 接口未返回 accessToken", retryable=False)
+        expires = data.get("expires")
+        return {
+            "ok": True,
+            "token": new_token,
+            "session_token": session_token,
+            "expires": expires if isinstance(expires, str) else "",
+            "user": data.get("user") if isinstance(data.get("user"), dict) else {},
+        }
+    except _RenewError as e:
+        return {"ok": False, "code": e.code, "message": e.message, "retryable": bool(e.retryable)}
+
+
+def install_curl_cffi():
+    """自动安装可选依赖 curl_cffi（pip）。"""
+    import subprocess
+    try:
+        proc = subprocess.run([sys.executable, "-m", "pip", "install", "curl_cffi"],
+                              capture_output=True, text=True, timeout=420)
+    except Exception as e:
+        return False, "安装命令执行失败: %s" % e
+    global CURL_CFFI_OK, _cffi_requests
+    try:
+        from curl_cffi import requests as _cffi_requests  # noqa
+        CURL_CFFI_OK = True
+    except Exception:
+        CURL_CFFI_OK = False
+    return CURL_CFFI_OK, ("pip exit=%d\n" % proc.returncode) + ((proc.stdout or "") + (proc.stderr or ""))[-800:]
+
+
+# ======================================================================
+# 四、本地 HTTP 服务
 # ======================================================================
 class Handler(BaseHTTPRequestHandler):
     server_version = "PlusTrialHelper/1.1"
@@ -679,7 +1369,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/ping", "/"):
-            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set"]})
+            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set", "token-refresh"]})
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
@@ -715,6 +1405,21 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # 兜底：不让单个异常打断服务
                 result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
             self._json(200, result)
+        elif path == "/api/token-refresh":
+            email = str(body.get("email") or "").strip()
+            password = str(body.get("password") or "")
+            secret = str(body.get("secret") or "").strip()
+            proxy = body.get("proxy")
+            proxy = "" if proxy is False else (str(proxy) if isinstance(proxy, str) and proxy.strip() else None)
+            try:
+                result = token_renew(email, password, secret, proxy)
+            except Exception as e:  # 兜底：不让单个异常打断服务
+                result = {"ok": False, "code": "upstream_error", "retryable": True,
+                          "message": "本地服务异常：" + _short(str(e) or type(e).__name__, 120)}
+            self._json(200, result)
+        elif path == "/api/install-dep":
+            ok, output = install_curl_cffi()
+            self._json(200, {"ok": bool(ok), "available": CURL_CFFI_OK, "output": _short(output, 600)})
         elif path == "/api/chat":
             token = str(body.get("token") or "").strip()
             prompt = str(body.get("prompt") or "")
@@ -773,7 +1478,7 @@ def main():
     print("  监听地址：http://%s:%d" % (HOST, PORT))
     if PROXY:
         print("  使用系统代理：%s" % PROXY)
-    print("  提供能力：Plus 试用查询 / 在线生图 / 提示词优化 / 关闭记忆")
+    print("  提供能力：Plus 试用查询 / 在线生图 / 提示词优化 / 关闭记忆 / 换新 Token")
     print("  说明：仅本机可访问；不保存、不打印任何 Token 或账号信息。")
     print("  请保持本窗口开着，回到「GPT账号管理工具」页面操作。")
     print("  关闭本窗口（或按 Ctrl+C）即停止服务。")

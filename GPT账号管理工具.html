@@ -587,6 +587,7 @@ button{font-family:inherit}
       <button class="btn ghost" id="checkAllBtn" title="通过 OpenAI 接口校验所有账号 Token 的在线状态"></button>
       <button class="btn ghost" id="trialBtn" title="批量查询所有账号是否有 Plus 试用权益"><svg class="ic" aria-hidden="true"><use href="#i-gift"></use></svg><span class="label">试用查询</span></button>
       <button class="btn ghost" id="memoryBtn" title="批量关闭所有账号的记忆（记忆 + 搜索中使用记忆）"><svg class="ic" aria-hidden="true"><use href="#i-x-circle"></use></svg><span class="label">关闭记忆</span></button>
+      <button class="btn ghost" id="renewBtn" title="批量用账号密码+2FA 自动登录，为无 Token/已失效/即将过期的账号换新 Token"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg><span class="label">换新Token</span></button>
       <button class="btn ghost" id="imageBtn" title="在线生图：自动挑选一个可用账号生成图片"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg><span class="label">在线生图</span></button>
       <button class="btn ghost" id="exportBtn" title="导出为原始 TXT 格式">
         <svg class="ic" aria-hidden="true"><use href="#i-download"></use></svg><span class="label">导出</span>
@@ -1482,7 +1483,7 @@ function renderDrawer(){
     '</div>' +
   '</div>';
 
-  $('#drawerBody').innerHTML = chips + credSec + totpSec + trialSectionHTML(a) + memorySectionHTML(a) + checkSec + tokenSec + tokenRawSec;
+  $('#drawerBody').innerHTML = chips + credSec + totpSec + trialSectionHTML(a) + memorySectionHTML(a) + checkSec + tokenSec + renewSectionHTML(a) + tokenRawSec;
 
   $('#drawerFoot').innerHTML =
     '<button class="btn danger" data-drawer-act="delete">' + ic('trash') + '<span>删除账号</span></button>' +
@@ -2019,6 +2020,169 @@ function memorySectionHTML(a){
   '</div>';
 }
 
+/* ================= 账号密码 + 2FA 自动登录换新 Token ================= */
+var renewBusy = false;
+var renewWorkingIds = new Set();
+
+function updateRenewBtn(done, total){
+  var btn = $('#renewBtn');
+  if(!btn) return;
+  if(renewBusy){
+    btn.disabled = true;
+    btn.innerHTML = ic('refresh', 'spin') + '<span class="label">换新 ' + (done || 0) + '/' + (total || state.accounts.length) + '</span>';
+  } else {
+    btn.disabled = false;
+    btn.innerHTML = ic('refresh') + '<span class="label">换新Token</span>';
+  }
+}
+/* 判断账号是否需要换新：无 Token / 已失效 / 已过期 / 24 小时内到期 */
+function renewNeeded(a){
+  if(!a.password) return false;
+  if(!a.token) return true;
+  if(a.online && a.online.state === 'invalid') return true;
+  var inf = infoMap.get(a.id);
+  if(!inf || !inf.exp) return true;
+  return (inf.exp * 1000 - Date.now()) < 24 * 3600 * 1000;
+}
+/* 单账号换新：登录 → 替换本地 Token。返回 null 表示成功 */
+async function renewForAccount(a){
+  var data = null;
+  try{
+    var resp = await trialHelperFetch('/api/token-refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: a.email, password: a.password, secret: a.secret })
+    }, 240000);
+    try{ data = await resp.json(); }catch(_){ data = null; }
+    if(!data) return { err: '本地服务返回异常（HTTP ' + resp.status + '）' };
+  }catch(err){
+    return { err: (err && err.name === 'AbortError') ? '等待登录结果超时' : '本地服务未启动或连接中断' };
+  }
+  if(data.need_install) data = { ok: false, code: 'need_install', message: data.message || '缺少依赖' };
+  if(data.ok && data.token){
+    a.token = data.token;
+    a.online = null;
+    infoMap.set(a.id, decodeJwt(data.token));
+    a.renew = { state: 'ok', at: Date.now(), msg: '' };
+    save();
+    return null;
+  }
+  a.renew = { state: 'error', at: Date.now(), msg: data.message || data.code || '换新失败' };
+  return { err: data.message || data.code || '换新失败', code: data.code, retryable: data.retryable };
+}
+async function ensureCurlCffi(){
+  var probe = await trialHelperFetch('/api/token-refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'probe@invalid', password: 'x', secret: '' })
+  }, 20000);
+  var j = null;
+  try{ j = await probe.json(); }catch(_){ j = null; }
+  if(j && j.code !== 'need_install') return true;
+  var ok = await askConfirm({
+    title: '需要安装浏览器指纹依赖',
+    message: '自动登录需要本地服务安装 curl_cffi 组件（约 10MB，pip 自动下载），用于模拟浏览器 TLS 指纹通过 Cloudflare 校验。是否现在自动安装？',
+    confirmText: '自动安装',
+    danger: false
+  });
+  if(!ok) return false;
+  toast('正在安装 curl_cffi，可能需要 1~2 分钟…');
+  try{
+    var resp = await trialHelperFetch('/api/install-dep', { method: 'POST' }, 480000);
+    var j2 = await resp.json();
+    if(j2 && j2.ok){ toast('curl_cffi 安装完成', 'success'); return true; }
+    toast('安装失败：' + ((j2 && j2.output) || '未知错误'), 'error');
+    return false;
+  }catch(err){
+    toast('安装请求失败，请手动执行：pip install curl_cffi', 'error');
+    return false;
+  }
+}
+/* 详情抽屉：单账号换新 */
+async function renewSingle(id){
+  var a = null;
+  for(var i = 0; i < state.accounts.length; i++){ if(state.accounts[i].id === id){ a = state.accounts[i]; break; } }
+  if(!a || renewWorkingIds.has(id) || renewBusy) return;
+  if(!a.password){ toast('该账号没有保存密码，无法自动登录换新', 'error'); return; }
+  if(!(await ensureTrialHelper(function(){ renewSingle(id); }))) return;
+  if(!(await ensureCurlCffi())) return;
+  renewWorkingIds.add(id);
+  renderDrawer();
+  var res = await renewForAccount(a);
+  renewWorkingIds.delete(id);
+  refreshRow(a.id);
+  if(!res){
+    toast('Token 已换新（' + a.email + '）', 'success');
+  } else {
+    toast('换新失败：' + res.err, 'error');
+  }
+  renderAll();
+}
+/* 批量换新需要刷新的账号（顺序执行，间隔随机 3~6 秒降低风控风险） */
+async function renewAll(){
+  if(renewBusy) return;
+  if(!state.accounts.length){ toast('还没有账号', 'error'); return; }
+  if(!(await ensureTrialHelper(renewAll))) return;
+  var targets = state.accounts.filter(renewNeeded);
+  if(!targets.length){ toast('所有账号的 Token 都还有 24 小时以上有效期，且没有已失效的号', 'success'); return; }
+  var ok = await askConfirm({
+    title: '批量换新 Token？',
+    message: '将用账号密码 + 2FA 自动登录 OpenAI，为 ' + targets.length + ' 个账号换取新 Token（仅处理无 Token / 已失效 / 已过期 / 24 小时内到期的账号）。注意：自动登录属于敏感操作，同一 IP 频繁登录可能触发风控，工具会按顺序执行并随机间隔 3~6 秒。确定继续？',
+    confirmText: '开始换新',
+    danger: false
+  });
+  if(!ok) return;
+  if(!(await ensureCurlCffi())) return;
+  renewBusy = true;
+  updateRenewBtn();
+  var done = 0, okCount = 0, failed = 0;
+  var total = targets.length;
+  for(var i = 0; i < targets.length; i++){
+    var a = targets[i];
+    refreshRow(a.id);
+    var res = await renewForAccount(a);
+    if(!res) okCount++; else failed++;
+    done++;
+    updateRenewBtn(done, total);
+    refreshRow(a.id);
+    renderAll();
+    if(i < targets.length - 1) await sleep(3000 + Math.floor(Math.random() * 3000));
+  }
+  renewBusy = false;
+  updateRenewBtn();
+  renderAll();
+  toast('换新完成：成功 ' + okCount + ' 个' + (failed ? '，失败 ' + failed + ' 个' : ''), failed ? 'error' : 'success');
+}
+function renewSectionHTML(a){
+  var working = renewWorkingIds.has(a.id);
+  var r = a.renew;
+  var canBtn = !!a.password && !working && !renewBusy;
+  var info = '';
+  if(working){
+    info = '<span class="check-state">正在自动登录换新 Token…</span><span class="check-sub">邮箱 + 密码 + 2FA 全流程协议登录，通常 10~30 秒</span>';
+  } else if(!a.password){
+    info = '<span class="badge muted"><span>无法自动换新</span></span><span class="check-sub">该账号没有保存密码，无法自动登录（导入时可带上密码列）</span>';
+  } else if(r && r.state === 'ok'){
+    var inf = infoMap.get(a.id);
+    var expTxt = (inf && inf.exp) ? esc(fmtDateTime(inf.exp * 1000)) : '—';
+    info = '<span class="badge ok"><span class="dot"></span><span>上次换新成功</span></span>' +
+      '<span class="check-sub">新 Token 到期：' + expTxt + ' · ' + fmtDateTime(r.at) + '</span>';
+  } else if(r && r.state === 'error'){
+    info = '<span class="badge warn"><span class="dot"></span><span>上次换新失败</span></span>' +
+      '<span class="check-sub">' + esc(r.msg || '换新失败') + ' · ' + fmtDateTime(r.at) + '</span>';
+  } else {
+    info = '<span class="check-state muted">尚未换新</span><span class="check-sub">用保存的账号密码 + 2FA 自动登录，换一枚新 Token（旧 Token 仍有效时也可提前换新）</span>';
+  }
+  return '<div class="sec">' +
+    '<div class="sec-title">' + ic('refresh') + '<span>换新 Token（自动登录）</span></div>' +
+    '<div class="check-box"><div class="check-info">' + info + '</div>' +
+      '<button class="btn subtle" data-drawer-act="renew" ' + (canBtn ? '' : 'disabled') + ' style="height:32px;padding:0 11px;font-size:12px">' +
+        (working ? ic('refresh', 'spin') + '<span>登录中…</span>' : ic('refresh') + '<span>账号密码换新</span>') + '</button>' +
+    '</div>' +
+    '<p class="check-note">通过 OpenAI 登录接口（chatgpt.com / auth.openai.com）用该账号自己的凭证登录换取新 Token；密码与 2FA 密钥只在本机使用，不会上传到任何第三方。同一 IP 频繁登录可能触发风控，批量换新请使用顶栏按钮（自动限速）。</p>' +
+  '</div>';
+}
+
 /* ================= 在线生图（经本地中转服务） ================= */
 var imgBusy = false;
 var imgOptBusy = false;
@@ -2541,6 +2705,7 @@ function bindEvents(){
   $('#checkAllBtn').addEventListener('click', checkAllAccounts);
   $('#trialBtn').addEventListener('click', queryAllTrials);
   $('#memoryBtn').addEventListener('click', disableAllMemory);
+  $('#renewBtn').addEventListener('click', renewAll);
   $('#exportBtn').addEventListener('click', exportTxt);
   $('#copySimpleAllBtn').addEventListener('click', copySimpleAll);
   $('#pasteBtn').addEventListener('click', openPasteModal);
@@ -2645,6 +2810,7 @@ function bindEvents(){
     if(act === 'check'){ checkSingle(a.id); return; }
     if(act === 'trial'){ checkTrialSingle(a.id); return; }
     if(act === 'memory'){ memorySetSingle(a.id); return; }
+    if(act === 'renew'){ renewSingle(a.id); return; }
     if(act === 'delete'){ deleteAccount(a.id); return; }
   });
 
@@ -2773,6 +2939,8 @@ window.__gptmgr = {
   checkAllAccounts: checkAllAccounts,
   queryAllTrials: queryAllTrials,
   disableAllMemory: disableAllMemory,
+  renewAll: renewAll,
+  renewSingle: renewSingle,
   openImageModal: openImageModal,
   runImageGen: runImageGen,
   optimizePrompt: optimizePrompt,
