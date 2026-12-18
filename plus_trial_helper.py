@@ -7,7 +7,8 @@ GPT 账号管家 · 本地中转服务
 
 1. POST /api/trial-check  —— 只读转发 ChatGPT 账号权益接口（accounts/check），查询 Plus 试用资格
 2. POST /api/image-gen    —— 在线生图：用页面提交的账号 Token 调用 ChatGPT 网页版生图，返回图片（base64）
-3. GET  /ping             —— 健康检查
+3. POST /api/chat         —— 在线对话：用页面提交的账号 Token 调 ChatGPT 网页版文本对话（用于提示词优化）
+4. GET  /ping             —— 健康检查
 
 特点：
 - 只监听本机 127.0.0.1，不对局域网/外网开放；
@@ -39,6 +40,7 @@ TRIAL_URL = CHAT_API + "/accounts/check/v4-2023-04-27"
 IMAGE_REQ_URL = CHAT_API + "/sentinel/chat-requirements"
 IMAGE_CONV_URL = CHAT_API + "/conversation"
 IMAGE_FILE_URL = CHAT_API + "/files/%s/download"
+CONVERSATION_GET_URL = CHAT_API + "/conversation/%s"
 IMAGE_DEVICE_ID = str(uuid.uuid4())
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -271,39 +273,32 @@ def _img_fail(code, message, status=0, retryable=False):
     return {"ok": False, "code": code, "status": status, "message": message, "retryable": bool(retryable)}
 
 
-def generate_image(token, prompt):
-    """用给定 Token 调 ChatGPT 网页版生图，返回可直接 JSON 序列化的结果字典。"""
-    token = (token or "").strip()
-    prompt = (prompt or "").strip()
-    if not token or any(c in token for c in "\r\n"):
-        return _img_fail("bad_request", "缺少 Token")
-    if not prompt:
-        return _img_fail("bad_request", "请输入画面描述")
-    if len(prompt) > 2000:
-        prompt = prompt[:2000]
-
-    # 1) 对话前哨：拿 requirements token 与 PoW 挑战
+def _sentinel_prepare(token):
+    """对话前哨：拿 requirements token 并解 proof-of-work。
+    返回 (err_or_None, requirements_token, proof_token)。"""
     st, _h, raw = _http(
         "POST", IMAGE_REQ_URL,
         _image_headers(token, {"Content-Type": "application/json", "Accept": "*/*"}),
         json.dumps({"p": None}).encode("utf-8"), timeout=25,
     )
     if st in (401, 403):
-        return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % st), st)
+        return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % st), st), None, None
     if st != 200:
         return _img_fail("upstream_error", "前置校验失败（HTTP %d）%s" % (st, _error_text(raw)), st,
-                         retryable=(st == 429 or st >= 500))
+                         retryable=(st == 429 or st >= 500)), None, None
     try:
         reqj = json.loads(raw.decode("utf-8", "replace"))
     except Exception:
-        return _img_fail("upstream_error", "前置校验返回格式异常", st, retryable=True)
-
+        return _img_fail("upstream_error", "前置校验返回格式异常", st, retryable=True), None, None
     proof = None
     pow_cfg = reqj.get("proofofwork") or {}
     if pow_cfg.get("required") and pow_cfg.get("seed") and pow_cfg.get("difficulty"):
         proof = _solve_proof(str(pow_cfg["seed"]), str(pow_cfg["difficulty"]))
+    return None, (reqj.get("token") or ""), proof
 
-    # 2) 发起对话（system_hints=picture_v2 表示走「生成图片」通道）
+
+def _conversation_body(prompt, with_picture_hint):
+    """构造 ChatGPT 网页版 /conversation 的「下一句」请求体。"""
     body = {
         "action": "next",
         "messages": [{
@@ -323,24 +318,30 @@ def generate_image(token, prompt):
         "force_rate_limit": False,
         "supported_encodings": ["v1"],
         "client_contextual_info": {"app_name": "chatgpt.com"},
-        "system_hints": ["picture_v2"],
     }
+    if with_picture_hint:
+        body["system_hints"] = ["picture_v2"]
+    return body
+
+
+def _open_conversation(token, prompt, rtoken, proof, with_picture_hint):
+    """发起对话并返回 SSE 响应对象；失败时返回 (None, err_dict)。"""
     headers = _image_headers(token, {
         "Content-Type": "application/json",
         "Accept": "text/event-stream",
-        "OpenAI-Sentinel-Chat-Requirements-Token": reqj.get("token") or "",
+        "OpenAI-Sentinel-Chat-Requirements-Token": rtoken or "",
     })
     if proof:
         headers["OpenAI-Sentinel-Proof-Token"] = proof
     acct = _token_account_id(token)
     if acct:
         headers["chatgpt-account-id"] = acct
-
+    body = _conversation_body(prompt, with_picture_hint)
     req = urllib.request.Request(IMAGE_CONV_URL, data=json.dumps(body).encode("utf-8"), method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
     try:
-        resp = _opener.open(req, timeout=110)
+        return _opener.open(req, timeout=110), None
     except urllib.error.HTTPError as e:
         raw = b""
         try:
@@ -348,14 +349,34 @@ def generate_image(token, prompt):
         except Exception:
             pass
         if e.code in (401, 403):
-            return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % e.code), e.code)
+            return None, _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % e.code), e.code)
         if e.code == 429:
-            return _img_fail("rate_limited", _error_text(raw) or "请求过于频繁（HTTP 429）", 429, retryable=True)
+            return None, _img_fail("rate_limited", _error_text(raw) or "请求过于频繁（HTTP 429）", 429, retryable=True)
         if e.code >= 500:
-            return _img_fail("upstream_error", "对话接口 HTTP %d" % e.code, e.code, retryable=True)
-        return _img_fail("upstream_error", "对话接口 HTTP %d：%s" % (e.code, _error_text(raw)), e.code)
+            return None, _img_fail("upstream_error", "对话接口 HTTP %d" % e.code, e.code, retryable=True)
+        return None, _img_fail("upstream_error", "对话接口 HTTP %d：%s" % (e.code, _error_text(raw)), e.code)
     except Exception as e:
-        return _img_fail("upstream_error", "连接 ChatGPT 失败：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+        return None, _img_fail("upstream_error", "连接 ChatGPT 失败：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+
+
+def generate_image(token, prompt):
+    """用给定 Token 调 ChatGPT 网页版生图，返回可直接 JSON 序列化的结果字典。"""
+    token = (token or "").strip()
+    prompt = (prompt or "").strip()
+    if not token or any(c in token for c in "\r\n"):
+        return _img_fail("bad_request", "缺少 Token")
+    if not prompt:
+        return _img_fail("bad_request", "请输入画面描述")
+    if len(prompt) > 2000:
+        prompt = prompt[:2000]
+
+    # 1) 对话前哨 + 2) 发起对话（system_hints=picture_v2 表示走「生成图片」通道）
+    err, rtoken, proof = _sentinel_prepare(token)
+    if err:
+        return err
+    resp, err = _open_conversation(token, prompt, rtoken, proof, with_picture_hint=True)
+    if err:
+        return err
 
     # 3) 读取 SSE 流，找到 image_asset_pointer 即完成
     image_parts, titles, assistant_text = [], [], []
@@ -459,6 +480,111 @@ def generate_image(token, prompt):
     }
 
 
+def _collect_text_patches(j, acc):
+    """从 delta 事件中收集 assistant 正文的增量片段（作为取不到最终消息时的兜底）。"""
+    v = j.get("v")
+    if isinstance(v, list):
+        for op in v:
+            if isinstance(op, dict) and op.get("o") == "append" and isinstance(op.get("v"), str):
+                if str(op.get("p") or "").startswith("/message/content/parts/0"):
+                    acc.append(op["v"])
+    elif j.get("o") == "append" and isinstance(j.get("v"), str):
+        if str(j.get("p") or "").startswith("/message/content/parts/0"):
+            acc.append(j["v"])
+
+
+def _extract_conversation_text(cj):
+    try:
+        mapping = cj.get("mapping") or {}
+        node = mapping.get(cj.get("current_node")) or {}
+        m = node.get("message") or {}
+        if (m.get("author") or {}).get("role") != "assistant":
+            return ""
+        parts = (m.get("content") or {}).get("parts") or []
+        texts = [p for p in parts if isinstance(p, str) and p.strip()]
+        return "\n".join(texts).strip()
+    except Exception:
+        return ""
+
+
+def chat_complete(token, prompt):
+    """普通文本对话（不带图片提示词通道）：返回 {"ok": True, "text": 回复正文, "conversation_id": ...}"""
+    token = (token or "").strip()
+    prompt = (prompt or "").strip()
+    if not token or any(c in token for c in "\r\n"):
+        return _img_fail("bad_request", "缺少 Token")
+    if not prompt:
+        return _img_fail("bad_request", "请输入内容")
+    if len(prompt) > 4000:
+        prompt = prompt[:4000]
+
+    err, rtoken, proof = _sentinel_prepare(token)
+    if err:
+        return err
+    resp, err = _open_conversation(token, prompt, rtoken, proof, with_picture_hint=False)
+    if err:
+        return err
+
+    conv_id = ""
+    text_parts = []
+    stream_err = ""
+    try:
+        while True:
+            try:
+                line = resp.readline()
+            except Exception as e:
+                stream_err = "读取回复超时或中断：" + _short(str(e) or type(e).__name__, 100)
+                break
+            if not line:
+                break
+            s = line.decode("utf-8", "replace").strip()
+            if not s.startswith("data:"):
+                continue
+            d = s[5:].strip()
+            if d == "[DONE]":
+                break
+            try:
+                j = json.loads(d)
+            except Exception:
+                continue
+            if not isinstance(j, dict):
+                continue
+            if isinstance(j.get("conversation_id"), str) and j["conversation_id"]:
+                conv_id = j["conversation_id"]
+            if j.get("type") == "error":
+                stream_err = _short(j.get("message") or j.get("code") or "stream error")
+                break
+            if j.get("error_code") or (j.get("error") and not isinstance(j.get("error"), bool)):
+                stream_err = _short(str(j.get("error_code") or j.get("error")), 160)
+            _collect_text_patches(j, text_parts)
+    except Exception as e:
+        stream_err = stream_err or ("读取回复出错：" + _short(str(e) or type(e).__name__, 100))
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+    text = ""
+    # 优先取会话最终消息（最完整可靠）
+    if conv_id:
+        st, _h, raw = _http("GET", CONVERSATION_GET_URL % urllib.parse.quote(conv_id),
+                            _image_headers(token, {"Accept": "application/json"}), None, timeout=30)
+        if st == 200:
+            try:
+                text = _extract_conversation_text(json.loads(raw.decode("utf-8", "replace")))
+            except Exception:
+                text = ""
+    if not text and text_parts:
+        text = "".join(text_parts).strip()
+    if not text:
+        low = (stream_err or "").lower()
+        if any(w in low for w in ("limit", "rate", "too many", "quota", "try again later")):
+            return _img_fail("rate_limited", stream_err or "该账号暂时无法对话（可能触发频率限制）", 0, retryable=True)
+        return _img_fail("upstream_error", stream_err or "未获取到模型回复", 0, retryable=True)
+    return {"ok": True, "text": text[:4000], "conversation_id": conv_id}
+
+
 # ======================================================================
 # 三、本地 HTTP 服务
 # ======================================================================
@@ -497,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/ping", "/"):
-            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen"]})
+            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat"]})
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
@@ -521,6 +647,14 @@ class Handler(BaseHTTPRequestHandler):
             prompt = str(body.get("prompt") or "")
             try:
                 result = generate_image(token, prompt)
+            except Exception as e:  # 兜底：不让单个异常打断服务
+                result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+            self._json(200, result)
+        elif path == "/api/chat":
+            token = str(body.get("token") or "").strip()
+            prompt = str(body.get("prompt") or "")
+            try:
+                result = chat_complete(token, prompt)
             except Exception as e:  # 兜底：不让单个异常打断服务
                 result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
             self._json(200, result)
@@ -574,7 +708,7 @@ def main():
     print("  监听地址：http://%s:%d" % (HOST, PORT))
     if PROXY:
         print("  使用系统代理：%s" % PROXY)
-    print("  提供能力：Plus 试用查询 / 在线生图")
+    print("  提供能力：Plus 试用查询 / 在线生图 / 提示词优化")
     print("  说明：仅本机可访问；不保存、不打印任何 Token 或账号信息。")
     print("  请保持本窗口开着，回到「GPT账号管理工具」页面操作。")
     print("  关闭本窗口（或按 Ctrl+C）即停止服务。")

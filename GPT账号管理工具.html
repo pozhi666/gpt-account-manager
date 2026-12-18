@@ -420,6 +420,7 @@ button{font-family:inherit}
 .img-body{padding:14px 20px 18px;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
 .img-prompt{height:104px;min-height:76px;font:13px/1.65 var(--font-sans);resize:vertical}
 .img-opts{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.img-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
 .img-opt-group{display:flex;gap:6px;flex-wrap:wrap}
 .img-chip{
   height:30px;padding:0 11px;border-radius:99px;border:1px solid var(--border);background:var(--surface);
@@ -730,7 +731,10 @@ button{font-family:inherit}
           <button type="button" class="img-chip" data-aspect="landscape">横版 3:2</button>
           <button type="button" class="img-chip" data-aspect="portrait">竖版 2:3</button>
         </div>
-        <button class="btn primary" id="imgGo"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg><span>开始生成</span></button>
+        <div class="img-actions">
+          <button class="btn ghost" id="imgOptimize" title="用可用账号让 GPT 把这段描述润色成更好的生图提示词"><svg class="ic" aria-hidden="true"><use href="#i-zap"></use></svg><span>优化提示词</span></button>
+          <button class="btn primary" id="imgGo"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg><span>开始生成</span></button>
+        </div>
       </div>
       <div class="img-status" id="imgStatus" hidden></div>
       <div class="img-result" id="imgResult" hidden></div>
@@ -1859,6 +1863,7 @@ function trialSectionHTML(a){
 
 /* ================= 在线生图（经本地中转服务） ================= */
 var imgBusy = false;
+var imgOptBusy = false;
 var imgAspect = 'auto';
 var imgLastUsedEmail = '';
 var imgResult = null;
@@ -1868,7 +1873,7 @@ function openImageModal(){
   setTimeout(function(){ try{ $('#imgPrompt').focus(); }catch(e){} }, 60);
 }
 function closeImageModal(){
-  if(imgBusy){ toast('正在生成中，请稍候…', 'error'); return; }
+  if(imgBusy || imgOptBusy){ toast('正在处理中，请稍候…', 'error'); return; }
   $('#imageModal').hidden = true;
 }
 function setImgStatus(html, kind){
@@ -1884,12 +1889,112 @@ function resetImgResult(){
   $('#imgResult').innerHTML = '';
 }
 function updateImgGo(){
-  var btn = $('#imgGo');
-  btn.disabled = imgBusy;
-  btn.innerHTML = imgBusy ? ic('refresh', 'spin') + '<span>生成中…</span>' : ic('image') + '<span>开始生成</span>';
-  $('#imgPrompt').disabled = imgBusy;
+  var go = $('#imgGo');
+  var opt = $('#imgOptimize');
+  var working = imgBusy || imgOptBusy;
+  go.disabled = working;
+  go.innerHTML = imgBusy ? ic('refresh', 'spin') + '<span>生成中…</span>' : ic('image') + '<span>开始生成</span>';
+  opt.disabled = working;
+  opt.innerHTML = imgOptBusy ? ic('refresh', 'spin') + '<span>优化中…</span>' : ic('zap') + '<span>优化提示词</span>';
+  $('#imgPrompt').disabled = working;
   var chips = document.querySelectorAll('.img-chip');
-  for(var i = 0; i < chips.length; i++) chips[i].disabled = imgBusy;
+  for(var i = 0; i < chips.length; i++) chips[i].disabled = working;
+}
+/* 构造「提示词优化」的指令 */
+function buildOptimizePrompt(raw){
+  return '你是一位专业的 AI 绘画提示词工程师。请把下面的画面描述优化成一条高质量的图像生成提示词。要求：\n' +
+    '1. 保留原描述的核心意图与主体，补充画面风格、构图视角、光线、色彩、材质、背景等有助于出图的细节；\n' +
+    '2. 输出为一段连贯的话（中文约 60~150 字，英文约 30~80 词），不要分点；\n' +
+    '3. 只输出优化后的提示词正文：不要任何解释、不要标题、不要引号、不要前缀；\n' +
+    '4. 原描述是中文就用中文输出，是英文就用英文输出。\n' +
+    '原描述：' + raw;
+}
+/* 清理模型回复：去掉代码块围栏、常见前缀与包裹引号，压缩空白 */
+function cleanOptimizedPrompt(s){
+  var t = String(s || '').trim();
+  t = t.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim();
+  t = t.replace(/^(优化后的?(提示词|描述|画面描述|prompt)?|提示词|Prompt)\s*[:：]\s*/i, '').trim();
+  var pairs = [['"', '"'], ["'", "'"], ['“', '”'], ['「', '」'], ['『', '』'], ['`', '`']];
+  for(var i = 0; i < pairs.length; i++){
+    var o = pairs[i][0], c = pairs[i][1];
+    if(t.length > 2 && t.charAt(0) === o && t.charAt(t.length - 1) === c){
+      t = t.slice(1, -1).trim();
+    }
+  }
+  t = t.replace(/\s+/g, ' ').trim();
+  return t.slice(0, 1200);
+}
+/* 自动调度可用账号，让 GPT 在线优化提示词并写回输入框 */
+async function optimizePrompt(){
+  if(imgBusy || imgOptBusy) return;
+  var raw = ($('#imgPrompt').value || '').trim();
+  if(!raw){ toast('先写一句你想生成的画面描述，再点优化', 'error'); try{ $('#imgPrompt').focus(); }catch(e){} return; }
+  if(!state.accounts.length){ toast('还没有账号，请先导入账号', 'error'); return; }
+  if(!(await ensureTrialHelper(optimizePrompt))) return;
+  var pool = imageCandidates();
+  if(!pool.length){ toast('没有可用账号（全部已失效 / 已过期 / 缺少 Token）', 'error'); return; }
+
+  imgOptBusy = true;
+  updateImgGo();
+  setImgStatus(ic('refresh', 'spin') + '<div class="img-status-txt"><b>正在挑选可用账号…</b><span>准备让 GPT 优化提示词</span></div>', 'busy');
+  var instruction = buildOptimizePrompt(raw);
+  var lastErr = '';
+  var softFails = 0;
+  var success = false;
+  var tried = 0;
+  for(var t = 0; t < pool.length && tried < 12 && !success; t++){
+    var a = pool[t];
+    tried++;
+    setImgStatus(ic('refresh', 'spin') + '<div class="img-status-txt"><b>正在使用 ' + esc(a.email) + ' 优化提示词…</b><span>' + (t > 0 ? '上一个账号不可用，已自动换号（第 ' + (t + 1) + ' 个）' : '已自动挑选可用账号') + ' · 通常需要 5~20 秒，请稍候</span></div>', 'busy');
+    var data = null;
+    try{
+      var resp = await trialHelperFetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: a.token, prompt: instruction })
+      }, 180000);
+      try{ data = await resp.json(); }catch(_){ data = null; }
+      if(!data){ lastErr = '本地服务返回异常（HTTP ' + resp.status + '）'; break; }
+    }catch(err){
+      lastErr = (err && err.name === 'AbortError') ? '等待优化结果超时' : '本地服务未启动或连接中断';
+      break;
+    }
+    if(data.ok && typeof data.text === 'string' && data.text.trim()){
+      var better = cleanOptimizedPrompt(data.text);
+      if(better){
+        $('#imgPrompt').value = better;
+        imgLastUsedEmail = a.email; // 让下一次生图优先轮换到别的账号
+        success = true;
+        toast('提示词已优化（账号：' + a.email + '）', 'success');
+        break;
+      }
+    }
+    var code = data.code || '';
+    var msg = data.message || data.error || '';
+    if(code === 'token_invalid' || data.status === 401 || data.status === 403){
+      a.online = { state: 'invalid', code: data.status || 401, at: Date.now(), msg: msg || 'Token 已失效' };
+      a.trial = { state: 'invalid', at: Date.now(), code: data.status || 401, msg: msg || 'Token 已失效' };
+      save();
+      refreshRow(a.id);
+      lastErr = a.email + ' 的 Token 已失效';
+      continue; // 自动换下一个账号
+    }
+    lastErr = msg || ('优化失败（HTTP ' + (data.status || '?') + '）');
+    if(code === 'rate_limited' || data.retryable){
+      softFails++;
+      if(softFails >= 3) break; // 连续 3 个号都被限流/网络异常就不再继续
+      continue; // 自动换号重试
+    }
+    break; // 其它错误直接结束
+  }
+  imgOptBusy = false;
+  updateImgGo();
+  if(success){
+    setImgStatus('');
+  }else{
+    setImgStatus(ic('alert') + '<div class="img-status-txt"><b>提示词优化失败</b><span>' + esc(lastErr || '未知错误') + '</span></div>', 'error');
+  }
+  renderAll();
 }
 /* 自动挑选可用账号：排除已失效 / 已过期 / 无 Token，优先最近通过在线检测的号；轮换避免总用同一个 */
 function imageCandidates(){
@@ -1921,7 +2026,7 @@ function imageCandidates(){
   return list;
 }
 async function runImageGen(){
-  if(imgBusy) return;
+  if(imgBusy || imgOptBusy) return;
   var prompt = ($('#imgPrompt').value || '').trim();
   if(!prompt){ toast('先写一句你想生成的画面描述', 'error'); try{ $('#imgPrompt').focus(); }catch(e){} return; }
   if(!state.accounts.length){ toast('还没有账号，请先导入账号', 'error'); return; }
@@ -2409,12 +2514,13 @@ function bindEvents(){
   /* 在线生图弹窗 */
   $('#imageBtn').addEventListener('click', openImageModal);
   $('#imgClose').addEventListener('click', closeImageModal);
+  $('#imgOptimize').addEventListener('click', optimizePrompt);
   $('#imgGo').addEventListener('click', runImageGen);
   $('#imageModal').addEventListener('click', function(e){ if(e.target === $('#imageModal')) closeImageModal(); });
   var imgChips = document.querySelectorAll('.img-chip');
   for(var ci = 0; ci < imgChips.length; ci++){
     imgChips[ci].addEventListener('click', function(){
-      if(imgBusy) return;
+      if(imgBusy || imgOptBusy) return;
       imgAspect = this.dataset.aspect || 'auto';
       for(var cj = 0; cj < imgChips.length; cj++) imgChips[cj].classList.toggle('is-on', imgChips[cj] === this);
     });
@@ -2508,6 +2614,7 @@ window.__gptmgr = {
   queryAllTrials: queryAllTrials,
   openImageModal: openImageModal,
   runImageGen: runImageGen,
+  optimizePrompt: optimizePrompt,
   imageCandidates: imageCandidates
 };
 })();
