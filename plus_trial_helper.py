@@ -8,7 +8,8 @@ GPT 账号管家 · 本地中转服务
 1. POST /api/trial-check  —— 只读转发 ChatGPT 账号权益接口（accounts/check），查询 Plus 试用资格
 2. POST /api/image-gen    —— 在线生图：用页面提交的账号 Token 调用 ChatGPT 网页版生图，返回图片（base64）
 3. POST /api/chat         —— 在线对话：用页面提交的账号 Token 调 ChatGPT 网页版文本对话（用于提示词优化）
-4. GET  /ping             —— 健康检查
+4. POST /api/memory-set   —— 关闭/开启账号记忆（ChatGPT 设置中的「记忆」与「搜索中使用记忆」）
+5. GET  /ping             —— 健康检查
 
 特点：
 - 只监听本机 127.0.0.1，不对局域网/外网开放；
@@ -37,6 +38,8 @@ MAX_BODY = 64 * 1024
 
 CHAT_API = "https://chatgpt.com/backend-api"
 TRIAL_URL = CHAT_API + "/accounts/check/v4-2023-04-27"
+SETTINGS_USER_URL = CHAT_API + "/settings/user"
+ACCOUNT_SETTING_URL = CHAT_API + "/settings/account_user_setting?feature=%s&value=%s"
 IMAGE_REQ_URL = CHAT_API + "/sentinel/chat-requirements"
 IMAGE_CONV_URL = CHAT_API + "/conversation"
 IMAGE_FILE_URL = CHAT_API + "/files/%s/download"
@@ -507,6 +510,59 @@ def _extract_conversation_text(cj):
         return ""
 
 
+def _read_memory_state(token):
+    """读取账号当前的记忆设置，返回 (err_or_None, state_dict)。"""
+    st, _h, raw = _http("GET", SETTINGS_USER_URL,
+                        _image_headers(token, {"Accept": "application/json"}), None, timeout=25)
+    if st in (401, 403):
+        return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % st), st), None
+    if st != 200:
+        return _img_fail("upstream_error", "读取记忆设置失败（HTTP %d）%s" % (st, _error_text(raw)), st, retryable=True), None
+    try:
+        s = (json.loads(raw.decode("utf-8", "replace")) or {}).get("settings") or {}
+    except Exception:
+        return _img_fail("upstream_error", "记忆设置返回格式异常", st, retryable=True), None
+    keys = ("m3m", "m3m_opted_out", "sunshine", "moonshine", "memory_in_search")
+    return None, {k: bool(s.get(k)) for k in keys if k in s}
+
+
+def _patch_account_setting(token, feature, enabled):
+    st, _h, raw = _http(
+        "PATCH", ACCOUNT_SETTING_URL % (feature, "true" if enabled else "false"),
+        _image_headers(token, {"Accept": "application/json"}), None, timeout=25,
+    )
+    if st in (401, 403):
+        return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % st), st)
+    if st == 404:
+        return _img_fail("upstream_error", "该账号不支持此设置项（HTTP 404）", st)
+    if st != 200:
+        return _img_fail("upstream_error", "修改设置失败（HTTP %d）%s" % (st, _error_text(raw)), st, retryable=True)
+    return None
+
+
+def memory_set(token, enabled, disable_search=True):
+    """关闭/开启账号记忆（ChatGPT 设置中的「记忆」与「搜索中使用记忆」）。
+    关闭时同时关掉 memory_in_search；重新开启时一并恢复。返回最终状态。"""
+    token = (token or "").strip()
+    if not token or any(c in token for c in "\r\n"):
+        return _img_fail("bad_request", "缺少 Token")
+    if not enabled and disable_search:
+        err = _patch_account_setting(token, "memory_in_search", False)
+        if err:
+            return err
+    err = _patch_account_setting(token, "m3m", bool(enabled))
+    if err:
+        return err
+    if enabled:
+        err = _patch_account_setting(token, "memory_in_search", True)
+        if err:
+            return err
+    err, state = _read_memory_state(token)
+    if err:
+        return err
+    return {"ok": True, "enabled": bool(enabled), "state": state}
+
+
 def chat_complete(token, prompt):
     """普通文本对话（不带图片提示词通道）：返回 {"ok": True, "text": 回复正文, "conversation_id": ...}"""
     token = (token or "").strip()
@@ -623,7 +679,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/ping", "/"):
-            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat"]})
+            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set"]})
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
@@ -647,6 +703,15 @@ class Handler(BaseHTTPRequestHandler):
             prompt = str(body.get("prompt") or "")
             try:
                 result = generate_image(token, prompt)
+            except Exception as e:  # 兜底：不让单个异常打断服务
+                result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+            self._json(200, result)
+        elif path == "/api/memory-set":
+            token = str(body.get("token") or "").strip()
+            enabled = bool(body.get("enabled", False))
+            disable_search = body.get("disable_search", True) is not False
+            try:
+                result = memory_set(token, enabled, disable_search)
             except Exception as e:  # 兜底：不让单个异常打断服务
                 result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
             self._json(200, result)
@@ -708,7 +773,7 @@ def main():
     print("  监听地址：http://%s:%d" % (HOST, PORT))
     if PROXY:
         print("  使用系统代理：%s" % PROXY)
-    print("  提供能力：Plus 试用查询 / 在线生图 / 提示词优化")
+    print("  提供能力：Plus 试用查询 / 在线生图 / 提示词优化 / 关闭记忆")
     print("  说明：仅本机可访问；不保存、不打印任何 Token 或账号信息。")
     print("  请保持本窗口开着，回到「GPT账号管理工具」页面操作。")
     print("  关闭本窗口（或按 Ctrl+C）即停止服务。")

@@ -567,6 +567,7 @@ button{font-family:inherit}
   <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
   <symbol id="i-gift" viewBox="0 0 24 24"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></symbol>
+  <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></symbol>
 </svg>
 
 <div class="bg-decor" aria-hidden="true"></div>
@@ -585,6 +586,7 @@ button{font-family:inherit}
       <button class="icon-btn" id="themeBtn" title="切换深浅色主题" aria-label="切换主题"></button>
       <button class="btn ghost" id="checkAllBtn" title="通过 OpenAI 接口校验所有账号 Token 的在线状态"></button>
       <button class="btn ghost" id="trialBtn" title="批量查询所有账号是否有 Plus 试用权益"><svg class="ic" aria-hidden="true"><use href="#i-gift"></use></svg><span class="label">试用查询</span></button>
+      <button class="btn ghost" id="memoryBtn" title="批量关闭所有账号的记忆（记忆 + 搜索中使用记忆）"><svg class="ic" aria-hidden="true"><use href="#i-x-circle"></use></svg><span class="label">关闭记忆</span></button>
       <button class="btn ghost" id="imageBtn" title="在线生图：自动挑选一个可用账号生成图片"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg><span class="label">在线生图</span></button>
       <button class="btn ghost" id="exportBtn" title="导出为原始 TXT 格式">
         <svg class="ic" aria-hidden="true"><use href="#i-download"></use></svg><span class="label">导出</span>
@@ -657,7 +659,7 @@ button{font-family:inherit}
 
   <p class="footnote">
     <svg class="ic" aria-hidden="true"><use href="#i-shield-check"></use></svg>
-    <span>数据仅保存在当前浏览器的本地存储（localStorage）中，不会同步或上传。只有点击「检测全部」或详情里的「立即检测」时，才会携带该账号 Token 向 OpenAI 接口发起一次只读校验请求。</span>
+    <span>数据仅保存在当前浏览器的本地存储（localStorage）中，不会同步或上传。只有点击「检测全部」「试用查询」「关闭记忆」「在线生图」或详情里的对应按钮时，才会携带该账号 Token 向 OpenAI 接口发起请求。</span>
   </p>
 </main>
 
@@ -1206,8 +1208,12 @@ function statusCellHTML(a){
   var eff = effStatus(a);
   var meta = STATUS_META[eff];
   var sub = statusSub(a, eff);
-  return '<span class="badge ' + meta.cls + '"><span class="dot"></span><span>' + meta.label + '</span></span>' +
+  var html = '<span class="badge ' + meta.cls + '"><span class="dot"></span><span>' + meta.label + '</span></span>' +
          '<span class="status-sub" title="' + esc(sub) + '">' + esc(sub) + '</span>';
+  var m = a.memory;
+  if(m && m.state === 'off') html += '<span class="badge ok" title="记忆已关闭 · ' + esc(fmtDateTime(m.at)) + '"><span>记忆关</span></span>';
+  else if(m && m.state === 'error') html += '<span class="badge warn" title="' + esc(m.msg || '记忆设置失败') + '"><span>记忆失败</span></span>';
+  return html;
 }
 function totpCellHTML(a){
   if(!a.secret) return '<span class="totp-empty">未配置 2FA</span>';
@@ -1476,7 +1482,7 @@ function renderDrawer(){
     '</div>' +
   '</div>';
 
-  $('#drawerBody').innerHTML = chips + credSec + totpSec + trialSectionHTML(a) + checkSec + tokenSec + tokenRawSec;
+  $('#drawerBody').innerHTML = chips + credSec + totpSec + trialSectionHTML(a) + memorySectionHTML(a) + checkSec + tokenSec + tokenRawSec;
 
   $('#drawerFoot').innerHTML =
     '<button class="btn danger" data-drawer-act="delete">' + ic('trash') + '<span>删除账号</span></button>' +
@@ -1858,6 +1864,158 @@ function trialSectionHTML(a){
     '<div class="sec-title">' + ic('gift') + '<span>Plus 试用权益</span></div>' +
     body +
     '<p class="check-note">通过 ChatGPT 账号权益接口（accounts/check）只读查询，不会领取或开通任何订阅，也不会修改账号。</p>' +
+  '</div>';
+}
+
+/* ================= 关闭账号记忆（经本地中转服务） ================= */
+var memoryBusy = false;
+var memoryWorkingIds = new Set();
+
+function updateMemoryBtn(done, total){
+  var btn = $('#memoryBtn');
+  if(!btn) return;
+  if(memoryBusy){
+    btn.disabled = true;
+    btn.innerHTML = ic('refresh', 'spin') + '<span class="label">处理中 ' + (done || 0) + '/' + (total || state.accounts.length) + '</span>';
+  } else {
+    btn.disabled = false;
+    btn.innerHTML = ic('x-circle') + '<span class="label">关闭记忆</span>';
+  }
+}
+/* 对单个账号执行记忆开关，返回 null 表示成功，否则返回错误摘要 */
+async function memorySetForAccount(a, enabled){
+  var data = null;
+  try{
+    var resp = await trialHelperFetch('/api/memory-set', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: a.token, enabled: !!enabled, disable_search: !enabled })
+    }, 60000);
+    try{ data = await resp.json(); }catch(_){ data = null; }
+    if(!data) return '本地服务返回异常（HTTP ' + resp.status + '）';
+  }catch(err){
+    return (err && err.name === 'AbortError') ? '等待结果超时' : '本地服务未启动或连接中断';
+  }
+  if(data.ok && data.state){
+    a.memory = {
+      state: data.enabled ? 'on' : 'off',
+      at: Date.now(),
+      m3m: data.state.m3m === undefined ? null : !!data.state.m3m,
+      search: data.state.memory_in_search === undefined ? null : !!data.state.memory_in_search,
+      msg: ''
+    };
+    return null;
+  }
+  var code = data.code || '';
+  var msg = data.message || data.error || '';
+  if(code === 'token_invalid' || data.status === 401 || data.status === 403){
+    a.online = { state: 'invalid', code: data.status || 401, at: Date.now(), msg: msg || 'Token 已失效' };
+    a.trial = { state: 'invalid', at: Date.now(), code: data.status || 401, msg: msg || 'Token 已失效' };
+    a.memory = { state: 'invalid', at: Date.now(), msg: msg || 'Token 已失效' };
+    return 'token_invalid';
+  }
+  a.memory = { state: 'error', at: Date.now(), msg: msg || '设置失败' };
+  return msg || '设置失败';
+}
+/* 批量关闭全部账号的记忆 */
+async function disableAllMemory(){
+  if(memoryBusy) return;
+  if(!state.accounts.length){ toast('还没有可操作的账号', 'error'); return; }
+  if(!(await ensureTrialHelper(disableAllMemory))) return;
+  var targets = state.accounts.filter(function(a){
+    return a.token && !(a.online && a.online.state === 'invalid');
+  });
+  if(!targets.length){ toast('没有带 Token 的可用账号（已失效的号无法修改设置）', 'error'); return; }
+  var ok = await askConfirm({
+    title: '批量关闭全部账号记忆？',
+    message: '将用每个账号的 Token 调用 ChatGPT 设置接口，关闭「记忆」和「搜索中使用记忆」。此操作会修改账号设置并立即生效，仅影响各账号自己；Token 已失效的账号会被自动跳过并标红。共 ' + targets.length + ' 个账号待处理。',
+    confirmText: '开始关闭',
+    danger: false
+  });
+  if(!ok) return;
+  memoryBusy = true;
+  updateMemoryBtn();
+  var idx = 0, done = 0, off = 0, failed = 0, invalid = 0, skipped = 0;
+  var total = targets.length;
+  async function worker(){
+    while(idx < targets.length){
+      var a = targets[idx++];
+      if(a.memory && a.memory.state === 'off'){
+        skipped++;
+      } else {
+        var err = await memorySetForAccount(a, false);
+        if(!err) off++;
+        else if(err === 'token_invalid') invalid++;
+        else failed++;
+      }
+      done++;
+      updateMemoryBtn(done, total);
+      refreshRow(a.id);
+      if(idx < targets.length) await sleep(180);
+    }
+  }
+  var workers = [];
+  for(var w = 0; w < Math.min(3, total); w++) workers.push(worker());
+  await Promise.all(workers);
+  memoryBusy = false;
+  updateMemoryBtn();
+  renderAll();
+  toast('记忆关闭完成：成功 ' + off + ' 个' +
+    (skipped ? '，本来就是关闭 ' + skipped + ' 个' : '') +
+    (invalid ? '，Token 失效 ' + invalid + ' 个' : '') +
+    (failed ? '，失败 ' + failed + ' 个' : ''),
+    (failed || invalid) ? 'error' : 'success');
+}
+/* 详情抽屉里的单账号开关：已关闭则重新开启，否则关闭 */
+async function memorySetSingle(id){
+  var a = null;
+  for(var i = 0; i < state.accounts.length; i++){ if(state.accounts[i].id === id){ a = state.accounts[i]; break; } }
+  if(!a || memoryWorkingIds.has(id) || memoryBusy) return;
+  if(!a.token){ toast('该账号没有 Token，无法修改记忆设置', 'error'); return; }
+  if(!(await ensureTrialHelper(function(){ memorySetSingle(id); }))) return;
+  var enable = !!(a.memory && a.memory.state === 'off');
+  memoryWorkingIds.add(id);
+  renderDrawer();
+  var err = await memorySetForAccount(a, enable);
+  memoryWorkingIds.delete(id);
+  refreshRow(a.id);
+  if(!err) toast(enable ? '记忆已重新开启（' + a.email + '）' : '记忆已关闭（' + a.email + '）', 'success');
+  else if(err !== 'token_invalid') toast('设置失败：' + err, 'error');
+  renderAll();
+}
+function memorySectionHTML(a){
+  var working = memoryWorkingIds.has(a.id);
+  var m = a.memory;
+  var canBtn = !!a.token && !working && !memoryBusy;
+  var isOff = !!(m && m.state === 'off');
+  var btnHTML = '<button class="btn subtle" data-drawer-act="memory" ' + (canBtn ? '' : 'disabled') + ' style="height:32px;padding:0 11px;font-size:12px">' +
+      (working ? ic('refresh', 'spin') + '<span>处理中…</span>' : ic(isOff ? 'check' : 'x-circle') + '<span>' + (isOff ? '重新开启记忆' : '关闭记忆') + '</span>') + '</button>';
+  var info = '';
+  if(working){
+    info = '<span class="check-state">正在修改记忆设置…</span><span class="check-sub">经本地服务请求 ChatGPT 设置接口</span>';
+  } else if(!a.token){
+    info = '<span class="badge muted"><span>无法操作</span></span><span class="check-sub">该账号没有 Token，无法修改记忆设置</span>';
+  } else if(m && m.state === 'off'){
+    var subs = [];
+    if(m.m3m != null) subs.push('记忆 ' + (m.m3m ? '开' : '关'));
+    if(m.search != null) subs.push('搜索中使用记忆 ' + (m.search ? '开' : '关'));
+    info = '<span class="badge ok"><span class="dot"></span><span>记忆已关闭</span></span>' +
+      '<span class="check-sub">' + (subs.join(' · ') || '已关闭') + ' · ' + fmtDateTime(m.at) + '</span>';
+  } else if(m && m.state === 'on'){
+    info = '<span class="badge ok"><span class="dot"></span><span>记忆已开启</span></span><span class="check-sub">' + fmtDateTime(m.at) + '</span>';
+  } else if(m && m.state === 'error'){
+    info = '<span class="badge warn"><span class="dot"></span><span>设置失败</span></span>' +
+      '<span class="check-sub">' + esc(m.msg || '设置失败') + ' · ' + fmtDateTime(m.at) + '</span>';
+  } else if(m && m.state === 'invalid'){
+    info = '<span class="badge danger"><span class="dot"></span><span>Token 已失效</span></span>' +
+      '<span class="check-sub">' + esc(m.msg || '服务器拒绝了该 Token') + ' · ' + fmtDateTime(m.at) + '</span>';
+  } else {
+    info = '<span class="check-state muted">尚未设置</span><span class="check-sub">点击右侧按钮，关闭该账号的「记忆」与「搜索中使用记忆」</span>';
+  }
+  return '<div class="sec">' +
+    '<div class="sec-title">' + ic('x-circle') + '<span>账号记忆</span></div>' +
+    '<div class="check-box"><div class="check-info">' + info + '</div>' + btnHTML + '</div>' +
+    '<p class="check-note">通过 ChatGPT 用户设置接口（settings/account_user_setting）修改该账号自己的记忆开关，仅影响此账号；批量操作可用顶栏的「关闭记忆」按钮。</p>' +
   '</div>';
 }
 
@@ -2382,6 +2540,7 @@ function bindEvents(){
   $('#themeBtn').addEventListener('click', toggleTheme);
   $('#checkAllBtn').addEventListener('click', checkAllAccounts);
   $('#trialBtn').addEventListener('click', queryAllTrials);
+  $('#memoryBtn').addEventListener('click', disableAllMemory);
   $('#exportBtn').addEventListener('click', exportTxt);
   $('#copySimpleAllBtn').addEventListener('click', copySimpleAll);
   $('#pasteBtn').addEventListener('click', openPasteModal);
@@ -2485,6 +2644,7 @@ function bindEvents(){
     }
     if(act === 'check'){ checkSingle(a.id); return; }
     if(act === 'trial'){ checkTrialSingle(a.id); return; }
+    if(act === 'memory'){ memorySetSingle(a.id); return; }
     if(act === 'delete'){ deleteAccount(a.id); return; }
   });
 
@@ -2612,6 +2772,7 @@ window.__gptmgr = {
   state: state,
   checkAllAccounts: checkAllAccounts,
   queryAllTrials: queryAllTrials,
+  disableAllMemory: disableAllMemory,
   openImageModal: openImageModal,
   runImageGen: runImageGen,
   optimizePrompt: optimizePrompt,
