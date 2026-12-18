@@ -1,0 +1,7 @@
+# 打包产物与本地临时文件
+*.zip
+*.log
+Thumbs.db
+.DS_Store
+node_modules/
+__pycache__/
