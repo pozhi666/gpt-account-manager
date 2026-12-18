@@ -1,30 +1,46 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Plus 试用查询 · 本地中转服务
+GPT 账号管家 · 本地中转服务
 ================================
-为《GPT账号管理工具.html》提供 ChatGPT 账号权益接口（accounts/check）的只读查询转发。
+为《GPT账号管理工具.html》提供本机中转能力（仅监听 127.0.0.1:8765）：
+
+1. POST /api/trial-check  —— 只读转发 ChatGPT 账号权益接口（accounts/check），查询 Plus 试用资格
+2. POST /api/image-gen    —— 在线生图：用页面提交的账号 Token 调用 ChatGPT 网页版生图，返回图片（base64）
+3. GET  /ping             —— 健康检查
 
 特点：
-- 只监听本机 127.0.0.1:8765，不对局域网/外网开放；
+- 只监听本机 127.0.0.1，不对局域网/外网开放；
 - 不保存、不打印、不记录任何账号、密码或 Token；
-- 只做一件事：把页面提交的 Token 作为 Bearer 头转发给 chatgpt.com 的权益查询接口，把结果原样返回给页面。
+- 仅转发页面发起的请求；关闭窗口（或 Ctrl+C）即停止服务。
 
-用法：双击同目录的「启动Plus试用查询.bat」，保持弹出的窗口开着即可；关闭窗口（或 Ctrl+C）即停止服务。
+用法：双击同目录的「启动Plus试用查询.bat」，保持弹出的窗口开着即可。
 """
+import base64
 import json
 import os
+import random
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
 PORT = 8765
-UPSTREAM = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 MAX_BODY = 64 * 1024
+
+CHAT_API = "https://chatgpt.com/backend-api"
+TRIAL_URL = CHAT_API + "/accounts/check/v4-2023-04-27"
+IMAGE_REQ_URL = CHAT_API + "/sentinel/chat-requirements"
+IMAGE_CONV_URL = CHAT_API + "/conversation"
+IMAGE_FILE_URL = CHAT_API + "/files/%s/download"
+IMAGE_DEVICE_ID = str(uuid.uuid4())
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 def _detect_proxy():
@@ -65,8 +81,389 @@ else:
     _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _http(method, url, headers=None, data=None, timeout=30):
+    """发起 HTTP 请求，返回 (status, headers_lower_dict, raw_bytes)；HTTP 错误也正常返回。"""
+    req = urllib.request.Request(url, data=data, method=method.upper())
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with _opener.open(req, timeout=timeout) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, hdrs, resp.read()
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read()
+        except Exception:
+            raw = b""
+        hdrs = {}
+        try:
+            if e.headers:
+                hdrs = {k.lower(): v for k, v in e.headers.items()}
+        except Exception:
+            pass
+        return e.code, hdrs, raw
+    except Exception as e:  # 连接失败 / 超时 / 代理错误等
+        return 0, {}, ("connection error: " + _short(str(e) or type(e).__name__, 120)).encode("utf-8")
+
+
+def _short(s, n=240):
+    s = "" if s is None else str(s)
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def _error_text(raw):
+    """从上游错误响应里尽量提炼一句可读的错误信息。"""
+    try:
+        text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    except Exception:
+        return ""
+    try:
+        j = json.loads(text)
+        if isinstance(j, dict):
+            d = j.get("detail")
+            if isinstance(d, str) and d:
+                return _short(d)
+            if isinstance(d, list) and d:
+                return _short(json.dumps(d, ensure_ascii=False))
+            err = j.get("error")
+            if isinstance(err, dict):
+                return _short(err.get("message") or err.get("code") or "")
+            if isinstance(err, str) and err:
+                return _short(err)
+            if j.get("message"):
+                return _short(j.get("message"))
+    except Exception:
+        pass
+    return _short(text, 160)
+
+
+# ======================================================================
+# 一、ChatGPT 对话前哨（sentinel）的 proof-of-work 求解
+#     算法依据 chatgpt.com 前端脚本还原：FNV-1a 变体哈希 + 前缀比较
+# ======================================================================
+def _fnv_mix(s):
+    t = 0x811C9DC5
+    for ch in s:
+        t ^= ord(ch)
+        t = (t * 0x01000193) & 0xFFFFFFFF
+    t = (t ^ (t >> 16)) & 0xFFFFFFFF
+    t = (t * 0x85EBCA6B) & 0xFFFFFFFF
+    t = (t ^ (t >> 13)) & 0xFFFFFFFF
+    t = (t * 0xC2B2AE35) & 0xFFFFFFFF
+    t = (t ^ (t >> 16)) & 0xFFFFFFFF
+    return "%08x" % t
+
+
+def _pow_base_array():
+    now = time.time()
+    return [
+        1920 + 1080,
+        time.strftime("%a %b %d %Y %H:%M:%S GMT+0900 (日本标准时间)", time.localtime(now)),
+        4294705152,
+        random.random(),
+        UA,
+        CHAT_API.replace("/backend-api", "/cdn/assets/startup-v2/optimized/assets/405789.12b9fdf2c6.js"),
+        "prod-4f7c1a2b",
+        "en-US",
+        "en-US,en",
+        random.random(),
+        "appName\u2212Netscape",
+        "body",
+        "onload",
+        round(random.random() * 5000, 1),
+        "2",
+        "",
+        8,
+        now * 1000.0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+
+
+def _solve_proof(seed, difficulty):
+    """返回 proof token：'gAAAAAB' + base64(JSON 数组) + '~S'；失败返回 None。"""
+    arr = _pow_base_array()
+    t0 = time.time()
+    dlen = len(difficulty)
+    for r in range(500000):
+        arr[3] = r
+        arr[9] = int(round((time.time() - t0) * 1000))
+        enc = base64.b64encode(json.dumps(arr, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii")
+        if _fnv_mix(seed + enc)[:dlen] <= difficulty:
+            return "gAAAAAB" + enc + "~S"
+    return None
+
+
+# ======================================================================
+# 二、在线生图：经 ChatGPT 网页版会话接口调用内置 image_gen 工具
+# ======================================================================
+def _image_headers(token, extra=None):
+    h = {
+        "Authorization": "Bearer " + token,
+        "Accept": "*/*",
+        "User-Agent": UA,
+        "Origin": "https://chatgpt.com",
+        "Referer": "https://chatgpt.com/",
+        "Accept-Language": "en-US,en;q=0.9",
+        "oai-language": "en-US",
+        "oai-device-id": IMAGE_DEVICE_ID,
+    }
+    if extra:
+        h.update(extra)
+    return h
+
+
+def _token_account_id(token):
+    try:
+        parts = token.split(".")
+        if len(parts) < 2:
+            return ""
+        p = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(p))
+        auth = payload.get("https://api.openai.com/auth") or {}
+        return auth.get("chatgpt_account_id") or ""
+    except Exception:
+        return ""
+
+
+def _walk_image_parts(obj, out):
+    if isinstance(obj, dict):
+        if obj.get("content_type") == "image_asset_pointer":
+            ap = obj.get("asset_pointer")
+            if isinstance(ap, str) and "://" in ap:
+                out.append(obj)
+        for v in obj.values():
+            _walk_image_parts(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _walk_image_parts(v, out)
+
+
+def _walk_titles(obj, out):
+    if isinstance(obj, dict):
+        t = obj.get("image_gen_title")
+        if isinstance(t, str) and t:
+            out.append(t)
+        for v in obj.values():
+            _walk_titles(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _walk_titles(v, out)
+
+
+def _walk_assistant_text(obj, out):
+    """收集 assistant 文本消息（用于没有生成图片时给出原因）。"""
+    if isinstance(obj, dict):
+        if obj.get("role") == "assistant":
+            c = obj.get("content") or {}
+            if isinstance(c, dict) and c.get("content_type") == "text":
+                for p in c.get("parts") or []:
+                    if isinstance(p, str) and p.strip():
+                        out.append(p.strip())
+        for v in obj.values():
+            _walk_assistant_text(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _walk_assistant_text(v, out)
+
+
+def _img_fail(code, message, status=0, retryable=False):
+    return {"ok": False, "code": code, "status": status, "message": message, "retryable": bool(retryable)}
+
+
+def generate_image(token, prompt):
+    """用给定 Token 调 ChatGPT 网页版生图，返回可直接 JSON 序列化的结果字典。"""
+    token = (token or "").strip()
+    prompt = (prompt or "").strip()
+    if not token or any(c in token for c in "\r\n"):
+        return _img_fail("bad_request", "缺少 Token")
+    if not prompt:
+        return _img_fail("bad_request", "请输入画面描述")
+    if len(prompt) > 2000:
+        prompt = prompt[:2000]
+
+    # 1) 对话前哨：拿 requirements token 与 PoW 挑战
+    st, _h, raw = _http(
+        "POST", IMAGE_REQ_URL,
+        _image_headers(token, {"Content-Type": "application/json", "Accept": "*/*"}),
+        json.dumps({"p": None}).encode("utf-8"), timeout=25,
+    )
+    if st in (401, 403):
+        return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % st), st)
+    if st != 200:
+        return _img_fail("upstream_error", "前置校验失败（HTTP %d）%s" % (st, _error_text(raw)), st,
+                         retryable=(st == 429 or st >= 500))
+    try:
+        reqj = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return _img_fail("upstream_error", "前置校验返回格式异常", st, retryable=True)
+
+    proof = None
+    pow_cfg = reqj.get("proofofwork") or {}
+    if pow_cfg.get("required") and pow_cfg.get("seed") and pow_cfg.get("difficulty"):
+        proof = _solve_proof(str(pow_cfg["seed"]), str(pow_cfg["difficulty"]))
+
+    # 2) 发起对话（system_hints=picture_v2 表示走「生成图片」通道）
+    body = {
+        "action": "next",
+        "messages": [{
+            "id": str(uuid.uuid4()),
+            "author": {"role": "user"},
+            "create_time": time.time(),
+            "content": {"content_type": "text", "parts": [prompt]},
+            "metadata": {},
+        }],
+        "parent_message_id": str(uuid.uuid4()),
+        "model": "auto",
+        "timezone_offset_min": -540,
+        "suggestions": [],
+        "history_and_training_disabled": False,
+        "conversation_mode": {"kind": "primary_assistant"},
+        "force_paragen": False,
+        "force_rate_limit": False,
+        "supported_encodings": ["v1"],
+        "client_contextual_info": {"app_name": "chatgpt.com"},
+        "system_hints": ["picture_v2"],
+    }
+    headers = _image_headers(token, {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+        "OpenAI-Sentinel-Chat-Requirements-Token": reqj.get("token") or "",
+    })
+    if proof:
+        headers["OpenAI-Sentinel-Proof-Token"] = proof
+    acct = _token_account_id(token)
+    if acct:
+        headers["chatgpt-account-id"] = acct
+
+    req = urllib.request.Request(IMAGE_CONV_URL, data=json.dumps(body).encode("utf-8"), method="POST")
+    for k, v in headers.items():
+        req.add_header(k, v)
+    try:
+        resp = _opener.open(req, timeout=110)
+    except urllib.error.HTTPError as e:
+        raw = b""
+        try:
+            raw = e.read()
+        except Exception:
+            pass
+        if e.code in (401, 403):
+            return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % e.code), e.code)
+        if e.code == 429:
+            return _img_fail("rate_limited", _error_text(raw) or "请求过于频繁（HTTP 429）", 429, retryable=True)
+        if e.code >= 500:
+            return _img_fail("upstream_error", "对话接口 HTTP %d" % e.code, e.code, retryable=True)
+        return _img_fail("upstream_error", "对话接口 HTTP %d：%s" % (e.code, _error_text(raw)), e.code)
+    except Exception as e:
+        return _img_fail("upstream_error", "连接 ChatGPT 失败：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+
+    # 3) 读取 SSE 流，找到 image_asset_pointer 即完成
+    image_parts, titles, assistant_text = [], [], []
+    conv_id = ""
+    stream_err = ""
+    try:
+        while True:
+            try:
+                line = resp.readline()
+            except Exception as e:
+                stream_err = "读取生成结果超时或中断：" + _short(str(e) or type(e).__name__, 100)
+                break
+            if not line:
+                break
+            s = line.decode("utf-8", "replace").strip()
+            if not s.startswith("data:"):
+                continue
+            d = s[5:].strip()
+            if d == "[DONE]":
+                break
+            try:
+                j = json.loads(d)
+            except Exception:
+                continue
+            if not isinstance(j, dict):
+                continue
+            if isinstance(j.get("conversation_id"), str) and j["conversation_id"]:
+                conv_id = j["conversation_id"]
+            if j.get("type") == "error":
+                stream_err = _short(j.get("message") or j.get("code") or "stream error")
+                break
+            if j.get("error_code") or (j.get("error") and not isinstance(j.get("error"), bool)):
+                stream_err = _short(str(j.get("error_code") or j.get("error")), 160)
+            _walk_image_parts(j, image_parts)
+            _walk_titles(j, titles)
+            _walk_assistant_text(j, assistant_text)
+            if image_parts:
+                break
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+    if not image_parts:
+        msg_text = _short(" ".join(assistant_text), 260)
+        low = (msg_text + " " + stream_err).lower()
+        limit_words = ("limit", "rate", "too many", "quota", "try again later", "usage cap", "upgrade")
+        if any(w in low for w in limit_words):
+            return _img_fail("rate_limited", msg_text or stream_err or "该账号暂时无法生图（可能已达次数/频率限制）", 0, retryable=True)
+        if stream_err:
+            return _img_fail("upstream_error", stream_err, 0, retryable=True)
+        return _img_fail("generation_failed", msg_text or "模型没有返回图片（可能提示词被拒绝或账号无生图额度）", 0, retryable=False)
+
+    part = image_parts[-1]
+    pointer = str(part.get("asset_pointer") or "")
+    file_id = pointer.split("://", 1)[1] if "://" in pointer else pointer
+    try:
+        fw, fh = int(part.get("width") or 0), int(part.get("height") or 0)
+    except Exception:
+        fw = fh = 0
+    title = titles[-1] if titles else ""
+
+    # 4) 取下载地址并下载图片
+    st, _h, raw = _http("GET", IMAGE_FILE_URL % urllib.parse.quote(file_id), _image_headers(token), None, timeout=30)
+    if st in (401, 403):
+        return _img_fail("token_invalid", _error_text(raw) or ("HTTP %d" % st), st)
+    if st != 200:
+        return _img_fail("upstream_error", "获取图片地址失败（HTTP %d）%s" % (st, _error_text(raw)), st, retryable=True)
+    try:
+        meta = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        meta = {}
+    dl_url = meta.get("download_url") if isinstance(meta, dict) else None
+    file_name = (meta.get("file_name") if isinstance(meta, dict) else "") or ""
+    if not dl_url:
+        return _img_fail("upstream_error", "未返回图片下载地址", st, retryable=True)
+
+    st2, h2, data = _http("GET", dl_url, _image_headers(token, {"Accept": "*/*"}), None, timeout=120)
+    if st2 in (401, 403):
+        return _img_fail("token_invalid", _error_text(data) or ("HTTP %d" % st2), st2)
+    if st2 != 200 or not data:
+        return _img_fail("upstream_error", "下载图片失败（HTTP %d）" % st2, st2, retryable=True)
+    if len(data) > MAX_IMAGE_BYTES:
+        return _img_fail("too_large", "图片过大（%.1f MB）" % (len(data) / 1048576.0))
+
+    mime = (h2.get("content-type") or "").split(";")[0].strip() or str(part.get("mime_type") or "image/png")
+    data_url = "data:%s;base64,%s" % (mime, base64.b64encode(data).decode("ascii"))
+    return {
+        "ok": True,
+        "image": {
+            "data_url": data_url,
+            "mime": mime,
+            "bytes": len(data),
+            "width": fw,
+            "height": fh,
+            "title": title,
+            "file_name": file_name,
+        },
+        "conversation_id": conv_id,
+    }
+
+
+# ======================================================================
+# 三、本地 HTTP 服务
+# ======================================================================
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PlusTrialHelper/1.0"
+    server_version = "PlusTrialHelper/1.1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 静默：不打印任何请求信息
@@ -86,7 +483,10 @@ class Handler(BaseHTTPRequestHandler):
         self._cors()
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except Exception:
+            pass
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -97,83 +497,62 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/ping", "/"):
-            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT})
+            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen"]})
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
-        if path != "/api/trial-check":
-            self._json(404, {"ok": False, "error": "not_found"})
-            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0 or length > MAX_BODY:
                 raise ValueError("bad length")
             body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            if not isinstance(body, dict):
+                raise ValueError("bad body")
         except Exception:
             self._json(400, {"ok": False, "error": "bad_request"})
             return
+
+        if path == "/api/trial-check":
+            self._handle_trial(body)
+        elif path == "/api/image-gen":
+            token = str(body.get("token") or "").strip()
+            prompt = str(body.get("prompt") or "")
+            try:
+                result = generate_image(token, prompt)
+            except Exception as e:  # 兜底：不让单个异常打断服务
+                result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+            self._json(200, result)
+        else:
+            self._json(404, {"ok": False, "error": "not_found"})
+
+    def _handle_trial(self, body):
         token = str(body.get("token") or "").strip()
         if not token or any(c in token for c in "\r\n"):
             self._json(400, {"ok": False, "error": "missing_token"})
             return
-
-        req = urllib.request.Request(
-            UPSTREAM,
-            headers={
+        st, _h, raw = _http(
+            "GET", TRIAL_URL,
+            {
                 "Authorization": "Bearer " + token,
                 "Accept": "application/json",
                 "User-Agent": UA,
                 "Referer": "https://chatgpt.com/",
                 "Origin": "https://chatgpt.com",
             },
+            None, timeout=20,
         )
+        text = raw.decode("utf-8", "replace")
+        data = None
         try:
-            with _opener.open(req, timeout=20) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-                try:
-                    data = json.loads(raw)
-                except Exception:
-                    data = None
-                self._json(
-                    200,
-                    {
-                        "ok": True,
-                        "status": resp.status,
-                        "json": data,
-                        "text": "" if data is not None else raw[:300],
-                    },
-                )
-        except urllib.error.HTTPError as e:
-            raw = ""
-            try:
-                raw = e.read().decode("utf-8", "replace")
-            except Exception:
-                pass
+            data = json.loads(text)
+        except Exception:
             data = None
-            try:
-                data = json.loads(raw)
-            except Exception:
-                pass
-            self._json(
-                200,
-                {
-                    "ok": True,
-                    "status": e.code,
-                    "json": data,
-                    "text": "" if data is not None else raw[:300],
-                },
-            )
-        except Exception as e:
-            self._json(
-                200,
-                {
-                    "ok": False,
-                    "error": "upstream_error",
-                    "message": "连接 ChatGPT 接口失败：" + (str(e)[:120] or type(e).__name__),
-                },
-            )
+        if st == 0:
+            self._json(200, {"ok": False, "error": "upstream_error", "message": "连接 ChatGPT 接口失败"})
+            return
+        self._json(200, {"ok": True, "status": st, "json": data, "text": "" if data is not None else text[:300]})
 
 
 def main():
@@ -191,12 +570,13 @@ def main():
         return 1
     httpd.daemon_threads = True
     print("=" * 58)
-    print("  Plus 试用查询 · 本地中转服务 已启动")
+    print("  GPT 账号管家 · 本地中转服务 已启动")
     print("  监听地址：http://%s:%d" % (HOST, PORT))
     if PROXY:
         print("  使用系统代理：%s" % PROXY)
+    print("  提供能力：Plus 试用查询 / 在线生图")
     print("  说明：仅本机可访问；不保存、不打印任何 Token 或账号信息。")
-    print("  请保持本窗口开着，回到「GPT账号管理工具」页面点击查询。")
+    print("  请保持本窗口开着，回到「GPT账号管理工具」页面操作。")
     print("  关闭本窗口（或按 Ctrl+C）即停止服务。")
     print("=" * 58)
     try:
