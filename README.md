@@ -93,7 +93,8 @@ email@example.com----YourPassword----JBSWY3DPEHPK3PXP----eyJhbGciOi...
 
 - 数据保存在浏览器 `localStorage` 中：换浏览器、清理浏览器数据会丢失，重要数据请用「导出」备份；
 - 「在线可用」= 已通过 OpenAI 服务器的 Token 校验；仅本地解析 JWT 未过期时显示为「Token 有效」；
-- Plus 试用查询会顺带把已被吊销的 Token 同步标记为「已失效」。
+- Plus 试用查询会顺带把已被吊销的 Token 同步标记为「已失效」；
+- 双击 `启动Plus试用查询.bat` 报错 `No module named '_socket'` 等缺失模块：说明 PATH 中排在前面的 `python` 是其他软件附带的精简版。bat 会自动跳过无法 `import urllib.request` 的解释器并改用本机可用的 Python 3；如仍失败，请从 python.org 安装官方 Python 3（勾选 Add python.exe to PATH）。
 
 ## 免责声明
 
