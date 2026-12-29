@@ -77,7 +77,7 @@ email@example.com----YourPassword----JBSWY3DPEHPK3PXP----eyJhbGciOi...
 1. 同样先双击 `启动Plus试用查询.bat`；首次使用会提示安装可选依赖 `curl_cffi`（用于模拟浏览器 TLS 指纹通过 Cloudflare 校验），支持一键自动安装；
 2. 点顶栏「换新Token」：批量处理无 Token / 已失效 / 已过期 / 24 小时内到期的账号，顺序执行并随机间隔 3~6 秒；
 3. 或点开账号详情，在「换新 Token」一栏单独换新（旧 Token 有效时也可提前换新）；
-4. 换新成功后 Token、到期时间自动更新；已失效账号换新成功即「复活」。密码错误 / 需要 2FA 但未配置密钥 / 触发人机校验等情况会显示明确原因。
+4. 换新成功后 Token、到期时间自动更新；已失效账号换新成功即「复活」。密码错误 / 需要 2FA 但未配置密钥 / 触发人机校验 / 触发 OpenAI **邮箱验证码** 等情况会显示明确原因（邮箱验证码需要收件箱权限，纯协议无法代收，可稍后重试）。
 
 > **实现**：纯 HTTP 协议复刻 ChatGPT 网页登录链（`signin/openai → auth.openai.com authorize/continue → password/verify → mfa/verify → callback → /api/auth/session`），含 sentinel proof-of-work 求解与 TOTP 本地生成；凭证只在本机使用。自动登录属于敏感操作，同一 IP 频繁登录可能触发风控，请分批使用。
 

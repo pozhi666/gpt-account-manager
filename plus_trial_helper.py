@@ -32,6 +32,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlencode, urlparse
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -1206,6 +1207,8 @@ def token_renew(email, password, secret, proxy=None):
                                   step="password/verify")
         pwd_payload = _json_of(resp)
         pwd_page = _page_type(pwd_payload)
+        if pwd_page in ("email_otp_verification", "email_verification"):
+            raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」（验证码发到邮箱收件箱），纯协议无法自动完成，请稍后再试", retryable=True)
         if pwd_page in ("add_phone", "add_phone_required"):
             raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
 
@@ -1224,6 +1227,8 @@ def token_renew(email, password, secret, proxy=None):
                                       {"id": factor_id, "type": "totp", "code": code},
                                       referer=AUTH_ORIGIN + "/mfa", flow=FLOW_MFA_VERIFY, step="mfa/verify")
             verified = _json_of(resp)
+            if _page_type(verified) in ("email_otp_verification", "email_verification"):
+                raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」（验证码发到邮箱收件箱，2FA 密钥解不了），纯协议无法自动完成，请稍后再试", retryable=True)
         elif pwd_page in ("mfa_challenge", "mfa_verify", "2fa"):
             raise _RenewError("totp_factor_missing", "该账号开启了 2FA，但未保存 2FA 密钥，无法生成验证码", retryable=False)
 
@@ -1269,7 +1274,9 @@ def token_renew(email, password, secret, proxy=None):
             if CALLBACK_PATH in current and current.startswith("https://chatgpt.com"):
                 callback_url = current
                 break
-            host = urlparse(current).netloc.lower()
+            host = urllib.parse.urlparse(current).netloc.lower()
+            if "email-verification" in current:
+                raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」（验证码发到邮箱收件箱），纯协议无法自动完成，请稍后再试", retryable=True)
             resp = ctx.req("GET", current, ctx._nav_headers("https://chatgpt.com/", host.endswith("auth.openai.com")),
                            allow_redirects=False)
             status = int(getattr(resp, "status_code", 0) or 0)
@@ -1282,7 +1289,7 @@ def token_renew(email, password, secret, proxy=None):
                 current = nxt
                 continue
             if status in (200, 201, 204):
-                raise _RenewError("callback_interrupted", "回调跟随中断（停在 " + (urlparse(current).path or "/") + "）", retryable=False)
+                raise _RenewError("callback_interrupted", "回调跟随中断（停在 " + (urllib.parse.urlparse(current).path or "/") + "）", retryable=False)
             ctx._raise(resp, "回调跟随", extra_retry=True)
             raise _RenewError("callback_interrupted", "回调跟随中断 HTTP %d" % status, retryable=False)
         if not callback_url:
