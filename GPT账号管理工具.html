@@ -454,6 +454,53 @@ button{font-family:inherit}
 .img-meta-btns{display:flex;gap:8px;flex-wrap:wrap}
 .btn.sm2{height:34px;padding:0 12px;font-size:12.5px}
 
+.email-code-line{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3);margin-top:3px;cursor:pointer;border-radius:6px;padding:1px 4px;margin-left:-4px}
+.email-code-line:hover{background:var(--accent-soft);color:var(--accent-strong)}
+.email-code-line b{font:700 12px var(--font-mono);color:var(--text);letter-spacing:.05em}
+.email-code-line:hover b{color:var(--accent-strong)}
+.email-code-line .ago{font-size:10.5px;opacity:.85}
+
+/* 邮箱验证码弹窗 */
+.modal.otp{width:min(760px,100%)}
+.otp-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--border)}
+.otp-tabs{display:inline-flex;background:var(--surface-2);border-radius:10px;padding:3px;gap:2px}
+.otp-tab{border:0;background:transparent;color:var(--text-2);font:600 12.5px var(--font-sans);padding:6px 12px;border-radius:8px;cursor:pointer;transition:all .15s}
+.otp-tab.is-on{background:var(--surface);color:var(--accent-strong);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.otp-search{flex:1 1 150px;height:34px;border-radius:9px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);padding:0 11px;font:12.5px var(--font-sans);outline:none}
+.otp-search:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.otp-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-3);padding:10px 0 2px}
+.otp-meta b{color:var(--text-2)}
+.otp-list{display:flex;flex-direction:column;gap:10px;padding:8px 0 12px;max-height:min(50vh,470px);overflow-y:auto}
+.otp-card{border:1px solid var(--border);background:var(--surface-2);border-radius:13px;padding:12px 14px;display:flex;flex-direction:column;gap:9px}
+.otp-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.otp-card-email{font-size:13px;font-weight:700;color:var(--text);word-break:break-all}
+.otp-card-sub{font-size:11.5px;color:var(--text-3);font-weight:400}
+.otp-card-main{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.otp-big-code{font:700 24px/1 var(--font-mono);letter-spacing:.1em;color:var(--accent-strong);background:var(--accent-soft);border:0;border-radius:10px;padding:9px 14px;cursor:pointer;transition:all .15s}
+.otp-big-code:hover{filter:brightness(.96);transform:translateY(-1px)}
+.otp-time-info{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--text-2)}
+.otp-time-info span{color:var(--text-3);font-size:11.5px}
+.otp-recent-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border)}
+.otp-recent-lbl{font-size:11.5px;color:var(--text-3);margin-right:2px}
+.otp-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:8px;padding:4px 9px;font:600 12.5px var(--font-mono);cursor:pointer;transition:all .14s}
+.otp-chip:hover{border-color:var(--accent);color:var(--accent-strong);background:var(--accent-soft)}
+.otp-chip .t{font:400 11px var(--font-sans);color:var(--text-3)}
+.otp-chip.is-fresh{background:var(--accent-soft);border-color:transparent}
+.otp-chip.is-fresh .t{color:var(--accent-strong)}
+.otp-stream-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;border:1px solid var(--border);border-radius:11px;background:var(--surface-2);flex-wrap:wrap}
+.otp-stream-left{display:flex;align-items:center;gap:12px;min-width:0;flex-wrap:wrap}
+.otp-stream-time{font-size:11.5px;color:var(--text-3);text-align:right}
+.otp-stream-time b{display:block;font-size:12px;color:var(--text-2);font-weight:600}
+.otp-empty{padding:32px 14px;text-align:center;color:var(--text-3);font-size:13px;line-height:1.8}
+.otp-foot-left{margin-right:auto;display:flex;gap:8px;flex-wrap:wrap}
+@media (max-width:520px){
+  .otp-tabs{width:100%}
+  .otp-tab{flex:1}
+  .otp-modal-foot{flex-wrap:wrap}
+  .otp-foot-left{width:100%}
+  .otp-foot-left .btn{flex:1;padding:0 8px}
+}
+
 /* ============ 提示 & 拖拽 ============ */
 .toasts{
   position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:90;
@@ -502,7 +549,8 @@ button{font-family:inherit}
   .actions{flex:0 0 auto;margin-left:auto}
 }
 @media (max-width:760px){
-  .topbar-inner{padding:10px 16px;gap:10px}
+  .topbar-inner{padding:10px 16px;gap:10px;flex-wrap:wrap}
+  .top-actions{flex-wrap:wrap;margin-left:0;flex:1 1 100%;justify-content:flex-start}
   .brand-text{display:none}
   .top-actions{gap:5px}
   .top-actions .btn.ghost .label{display:none}
@@ -571,6 +619,7 @@ button{font-family:inherit}
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></symbol>
   <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></symbol>
 </svg>
 
 <div class="bg-decor" aria-hidden="true"></div>
@@ -588,6 +637,7 @@ button{font-family:inherit}
     <div class="top-actions">
       <button class="icon-btn" id="themeBtn" title="切换深浅色主题" aria-label="切换主题"></button>
       <button class="btn ghost" id="checkAllBtn" title="通过 OpenAI 接口校验所有账号 Token 的在线状态"></button>
+      <button class="btn ghost" id="inboxOtpBtn" title="在线查询所有邮箱验证码和最近的验证码（需要有收件链接）"><svg class="ic" aria-hidden="true"><use href="#i-mail"></use></svg><span class="label">邮箱验证码</span></button>
       <button class="btn ghost" id="trialBtn" title="批量查询所有账号是否有 Plus 试用权益"><svg class="ic" aria-hidden="true"><use href="#i-gift"></use></svg><span class="label">试用查询</span></button>
       <button class="btn ghost" id="memoryBtn" title="批量关闭所有账号的记忆（记忆 + 搜索中使用记忆）"><svg class="ic" aria-hidden="true"><use href="#i-x-circle"></use></svg><span class="label">关闭记忆</span></button>
       <button class="btn ghost" id="renewBtn" title="批量用账号密码+2FA 自动登录，为无 Token/已失效/即将过期的账号换新 Token"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg><span class="label">换新Token</span></button>
@@ -745,6 +795,43 @@ button{font-family:inherit}
       </div>
       <div class="img-status" id="imgStatus" hidden></div>
       <div class="img-result" id="imgResult" hidden></div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 邮箱验证码弹窗 ===== -->
+<div class="modal-backdrop" id="otpModal" hidden>
+  <div class="modal otp" role="dialog" aria-modal="true" aria-labelledby="otpTitle">
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title" id="otpTitle">邮箱验证码</h3>
+        <p class="modal-desc">在线查询所有带「收件链接」账号的验证码；点击任意验证码即可复制（最新码自动高亮）</p>
+      </div>
+      <button class="icon-btn" id="otpClose" title="关闭" style="width:32px;height:32px">
+        <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="otp-toolbar">
+        <div class="otp-tabs" role="group" aria-label="查看方式">
+          <button type="button" class="otp-tab is-on" data-otptab="accounts">按账号查看</button>
+          <button type="button" class="otp-tab" data-otptab="stream">最近验证码</button>
+        </div>
+        <input class="otp-search" id="otpSearch" type="search" placeholder="搜索邮箱 / 验证码…" autocomplete="off">
+        <button class="btn primary sm2" id="otpRefreshBtn" style="height:34px">查询全部</button>
+      </div>
+      <div class="otp-meta">
+        <span id="otpSummary">尚未查询</span>
+        <span id="otpUpdatedAt"></span>
+      </div>
+      <div class="otp-list" id="otpList"></div>
+    </div>
+    <div class="modal-foot otp-modal-foot">
+      <div class="otp-foot-left">
+        <button class="btn ghost sm2" id="otpCopyNewest" title="复制所有账号中最新收到的一条验证码">复制最新验证码</button>
+        <button class="btn ghost sm2" id="otpCopyPairs" title="每个账号一行：邮箱----最新验证码">复制账号-验证码</button>
+      </div>
+      <button class="btn ghost" id="otpCancel">关闭</button>
     </div>
   </div>
 </div>
@@ -977,7 +1064,8 @@ function loadState(){
             token: a.token || '',
             addedAt: a.addedAt || Date.now(),
             online: (a.online && typeof a.online === 'object') ? a.online : null,
-            trial: (a.trial && typeof a.trial === 'object') ? a.trial : null
+            trial: (a.trial && typeof a.trial === 'object') ? a.trial : null,
+            inboxOtp: (a.inboxOtp && typeof a.inboxOtp === 'object') ? a.inboxOtp : null
           };
         });
       }
@@ -1229,28 +1317,37 @@ function statusCellHTML(a){
   return html;
 }
 function totpCellHTML(a){
-  if(!a.secret) return '<span class="totp-empty">未配置 2FA</span>';
-  if(!base32Decode(a.secret)) return '<span class="totp-empty">2FA 密钥无效</span>';
-  var now = Date.now();
-  var step = Math.floor(now / 30000);
-  var code = totpAt(a.secret, step) || '------';
-  var formatted = code.slice(0, 3) + ' ' + code.slice(3);
-  var remMs = 30000 - (now % 30000);
-  var remainSec = Math.ceil(remMs / 1000);
-  var C = 2 * Math.PI * 13;
-  var cstr = C.toFixed(2);
-  var off = (C * (1 - remMs / 30000)).toFixed(2);
-  return '<div class="tfa-wrap">' +
-      '<div class="tfa">' +
-        '<button class="totp-code" data-act="copy-totp" data-totp="' + esc(a.id) + '" title="点击复制验证码">' + formatted + '</button>' +
-        '<span class="ring' + (remainSec <= 5 ? ' warn' : '') + '" data-ring data-circ="' + cstr + '">' +
-          '<svg viewBox="0 0 34 34"><circle class="ring-bg" cx="17" cy="17" r="13"></circle>' +
-          '<circle class="ring-fg" cx="17" cy="17" r="13" stroke-dasharray="' + cstr + '" stroke-dashoffset="' + off + '"></circle></svg>' +
-          '<span class="ring-num">' + remainSec + '</span>' +
-        '</span>' +
-      '</div>' +
-      '<span class="totp-sub">点击验证码即可复制</span>' +
-    '</div>';
+  var emailLine = '';
+  if(a.inboxOtp && a.inboxOtp.state === 'ok' && a.inboxOtp.code){
+    var c = a.inboxOtp.code;
+    emailLine = '<span class="email-code-line" data-act="copy-inbox-otp" title="点击复制最新邮箱验证码（打开详情可看历史码）">邮箱码 <b>' + c.slice(0, 3) + ' ' + c.slice(3) + '</b></span>';
+  }
+  var inner = '';
+  if(!a.secret) inner = '<span class="totp-empty">未配置 2FA</span>';
+  else if(!base32Decode(a.secret)) inner = '<span class="totp-empty">2FA 密钥无效</span>';
+  else {
+    var now = Date.now();
+    var step = Math.floor(now / 30000);
+    var code = totpAt(a.secret, step) || '------';
+    var formatted = code.slice(0, 3) + ' ' + code.slice(3);
+    var remMs = 30000 - (now % 30000);
+    var remainSec = Math.ceil(remMs / 1000);
+    var C = 2 * Math.PI * 13;
+    var cstr = C.toFixed(2);
+    var off = (C * (1 - remMs / 30000)).toFixed(2);
+    inner = '<div class="tfa-wrap">' +
+        '<div class="tfa">' +
+          '<button class="totp-code" data-act="copy-totp" data-totp="' + esc(a.id) + '" title="点击复制验证码">' + formatted + '</button>' +
+          '<span class="ring' + (remainSec <= 5 ? ' warn' : '') + '" data-ring data-circ="' + cstr + '">' +
+            '<svg viewBox="0 0 34 34"><circle class="ring-bg" cx="17" cy="17" r="13"></circle>' +
+            '<circle class="ring-fg" cx="17" cy="17" r="13" stroke-dasharray="' + cstr + '" stroke-dashoffset="' + off + '"></circle></svg>' +
+            '<span class="ring-num">' + remainSec + '</span>' +
+          '</span>' +
+        '</div>' +
+        '<span class="totp-sub">2FA · 点击复制</span>' +
+      '</div>';
+  }
+  return '<div style="display:flex;flex-direction:column;align-items:flex-start;gap:2px">' + inner + emailLine + '</div>';
 }
 function trialCellHTML(a){
   var t = a.trial;
@@ -1496,7 +1593,7 @@ function renderDrawer(){
     '</div>' +
   '</div>';
 
-  $('#drawerBody').innerHTML = chips + credSec + totpSec + trialSectionHTML(a) + memorySectionHTML(a) + checkSec + tokenSec + renewSectionHTML(a) + tokenRawSec;
+  $('#drawerBody').innerHTML = chips + credSec + totpSec + inboxOtpSectionHTML(a) + trialSectionHTML(a) + memorySectionHTML(a) + checkSec + tokenSec + renewSectionHTML(a) + tokenRawSec;
 
   $('#drawerFoot').innerHTML =
     '<button class="btn danger" data-drawer-act="delete">' + ic('trash') + '<span>删除账号</span></button>' +
@@ -2197,6 +2294,297 @@ function renewSectionHTML(a){
   '</div>';
 }
 
+/* ================= 邮箱验证码（在线查询收件链接） ================= */
+var otpModalOpen = false;
+var otpTab = 'accounts';
+var otpBusy = false;
+var otpDone = 0, otpTotal = 0;
+var otpLastRunAt = 0;
+var otpWorkingIds = new Set();
+
+function otpRelAgo(ts){
+  if(!ts) return '';
+  var diff = Math.floor(Date.now() / 1000 - ts);
+  if(diff < 0) diff = 0;
+  if(diff < 60) return '刚刚';
+  if(diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  if(diff < 86400) return Math.floor(diff / 3600) + ' 小时前';
+  return Math.floor(diff / 86400) + ' 天前';
+}
+function otpTimeText(it){
+  if(it.ts) return fmtShort(it.ts * 1000);
+  return it.time ? String(it.time).slice(0, 16) : '时间未知';
+}
+function isFreshOtp(ts){ return ts && (Date.now() - ts * 1000 < 10 * 60 * 1000); }
+
+function openInboxOtpModal(autoQuery){
+  otpModalOpen = true;
+  $('#otpModal').hidden = false;
+  renderInboxOtpModal();
+  if(autoQuery && !otpBusy) queryAllInboxOtp();
+}
+function closeInboxOtpModal(){
+  otpModalOpen = false;
+  $('#otpModal').hidden = true;
+}
+function updateOtpRefreshBtn(){
+  var btn = $('#otpRefreshBtn');
+  if(!btn) return;
+  btn.disabled = otpBusy;
+  btn.innerHTML = otpBusy ? ic('refresh', 'spin') + '<span>查询中 ' + otpDone + '/' + otpTotal + '</span>' : ic('refresh') + '<span>查询全部</span>';
+}
+function setOtpTab(tab){
+  otpTab = tab;
+  var tabs = document.querySelectorAll('#otpModal .otp-tab');
+  for(var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('is-on', tabs[i].dataset.otptab === tab);
+  renderInboxOtpModal();
+}
+function renderInboxOtpModal(){
+  if(!otpModalOpen || !$('#otpModal')) return;
+  updateOtpRefreshBtn();
+  var q = ($('#otpSearch').value || '').trim().toLowerCase();
+  var withInbox = state.accounts.filter(function(a){ return !!a.inbox; });
+  var noInboxCount = state.accounts.length - withInbox.length;
+  var fetchedOk = 0, fetchedErr = 0, queried = 0;
+  withInbox.forEach(function(a){
+    if(a.inboxOtp){ queried++; if(a.inboxOtp.state === 'ok') fetchedOk++; else fetchedErr++; }
+  });
+  var summary = '带收件链接 ' + withInbox.length + ' 个';
+  if(queried) summary += ' · 已查询 ' + queried + ' 个 · 有结果 ' + fetchedOk + ' 个' + (fetchedErr ? ' · 失败 ' + fetchedErr + ' 个' : '');
+  if(noInboxCount) summary += '（' + noInboxCount + ' 个未配置收件链接）';
+  $('#otpSummary').innerHTML = '<b>' + esc(summary) + '</b>';
+  $('#otpUpdatedAt').textContent = otpLastRunAt ? ('最后更新：' + fmtDateTime(otpLastRunAt).slice(11) + ':' + pad2(new Date(otpLastRunAt).getSeconds())) : '';
+
+  var html = '';
+  if(otpTab === 'accounts'){
+    var list = withInbox.filter(function(a){
+      if(!q) return true;
+      var codesStr = (a.inboxOtp && a.inboxOtp.codes) ? a.inboxOtp.codes.map(function(c){ return c.code; }).join(' ') : '';
+      return (a.email + ' ' + codesStr).toLowerCase().indexOf(q) !== -1;
+    });
+    // 有最新码的排最前；同按最近收码时间排
+    list = list.slice().sort(function(x, y){
+      var tx = (x.inboxOtp && x.inboxOtp.codes && x.inboxOtp.codes[0] && x.inboxOtp.codes[0].ts) || 0;
+      var ty = (y.inboxOtp && y.inboxOtp.codes && y.inboxOtp.codes[0] && y.inboxOtp.codes[0].ts) || 0;
+      if((x.inboxOtp && x.inboxOtp.code) && !(y.inboxOtp && y.inboxOtp.code)) return -1;
+      if(!(x.inboxOtp && x.inboxOtp.code) && (y.inboxOtp && y.inboxOtp.code)) return 1;
+      return ty - tx;
+    });
+    if(!list.length){
+      html = '<div class="otp-empty">' + (withInbox.length ? '没有匹配的账号或验证码' : '还没有配置收件链接的账号。<br>导入新格式「邮箱----密码----2FA密钥----收件链接----Token」，或重新导入补全收件链接后再查询。') + '</div>';
+    } else {
+      html = list.map(function(a){
+        var io = a.inboxOtp;
+        var working = otpWorkingIds.has(a.id);
+        var head = '<div class="otp-card-head">' +
+          '<span class="otp-card-email">' + esc(a.email) + '</span>' +
+          '<button class="btn subtle sm2" data-otp-act="refresh-one" data-id="' + esc(a.id) + '" ' + (working ? 'disabled' : '') + ' style="height:28px;font-size:11.5px">' +
+            (working ? ic('refresh', 'spin') + '<span>查询中</span>' : ic('refresh') + '<span>刷新</span>') + '</button>' +
+        '</div>';
+        var main = '';
+        if(working){
+          main = '<div class="otp-time-info"><b>正在查询收件箱…</b></div>';
+        } else if(!io){
+          main = '<div class="otp-time-info"><b style="color:var(--text-3);font-weight:500">尚未查询</b><span>点上方「查询全部」或右侧「刷新」在线拉取</span></div>';
+        } else if(io.state !== 'ok'){
+          main = '<div class="otp-time-info"><span class="badge warn"><span>查询失败</span></span><span>' + esc(io.msg || '读取收件链接失败') + '</span></div>';
+        } else if(!io.codes || !io.codes.length){
+          main = '<div class="otp-time-info"><b>暂未查询到验证码</b><span>收件箱里还没有 6 位验证码，可以稍后再刷新</span></div>';
+        } else {
+          var top = io.codes[0];
+          var ago = top.ts ? otpRelAgo(top.ts) : '';
+          var fresh = isFreshOtp(top.ts) ? ' <span class="badge ok" style="height:20px;font-size:10.5px"><span>新</span></span>' : '';
+          main = '<div class="otp-card-main">' +
+            '<button class="otp-big-code" data-otp-act="copy" data-code="' + esc(top.code) + '" title="点击复制最新验证码">' + esc(top.code) + '</button>' +
+            '<div class="otp-time-info">' +
+              '<b>最新验证码' + fresh + (ago ? ' · ' + ago : '') + '</b>' +
+              '<span>时间：' + esc(otpTimeText(top)) + (top.subject ? ' · ' + esc(top.subject).slice(0, 40) : '') + '</span>' +
+            '</div>' +
+          '</div>';
+        }
+        var recentHTML = '';
+        if(!working && io && io.state === 'ok' && io.codes && io.codes.length > 1){
+          recentHTML = '<div class="otp-recent-row"><span class="otp-recent-lbl">更早的码：</span>' +
+            io.codes.slice(1, 8).map(function(c){
+              return '<button class="otp-chip" data-otp-act="copy" data-code="' + esc(c.code) + '" title="' + esc(otpTimeText(c)) + '">' + esc(c.code) + '<span class="t">' + (c.ts ? otpRelAgo(c.ts) : otpTimeText(c)) + '</span></button>';
+            }).join('') + '</div>';
+        }
+        return '<div class="otp-card">' + head + main + recentHTML + '</div>';
+      }).join('');
+    }
+  } else {
+    // 最近验证码时间线：汇总所有账号的码按时间倒序
+    var items = [];
+    withInbox.forEach(function(a){
+      if(!a.inboxOtp || a.inboxOtp.state !== 'ok' || !a.inboxOtp.codes) return;
+      a.inboxOtp.codes.forEach(function(c, idx){
+        items.push({ code: c.code, ts: c.ts || 0, time: c.time || '', subject: c.subject || '', email: a.email, id: a.id, order: idx });
+      });
+    });
+    items.sort(function(x, y){ return (y.ts - x.ts) || (x.order - y.order); });
+    if(q){
+      items = items.filter(function(it){
+        return (it.email + ' ' + it.code + ' ' + (it.subject || '')).toLowerCase().indexOf(q) !== -1;
+      });
+    }
+    if(!items.length){
+      html = '<div class="otp-empty">' + (queried ? '没有匹配的验证码' : '还没有拉取到验证码，点右上角「查询全部」开始获取') + '</div>';
+    } else {
+      html = items.slice(0, 150).map(function(it, idx){
+        var fresh = isFreshOtp(it.ts) && idx < 10;
+        var mainHtml = fresh
+          ? '<span class="otp-big-code" data-otp-act="copy" data-code="' + esc(it.code) + '" style="font-size:21px;padding:7px 12px;cursor:pointer">' + esc(it.code) + '</span>'
+          : '<button class="otp-chip" data-otp-act="copy" data-code="' + esc(it.code) + '" style="font-size:15px;padding:6px 12px">' + esc(it.code) + '</button>';
+        return '<div class="otp-stream-item">' +
+          '<div class="otp-stream-left">' + mainHtml + '<div class="otp-time-info"><b>' + esc(it.email) + '</b>' + (it.subject ? '<span>' + esc(it.subject).slice(0, 36) + '</span>' : '') + '</div></div>' +
+          '<div class="otp-stream-time"><b>' + esc(otpTimeText(it)) + '</b>' + (it.ts ? esc(otpRelAgo(it.ts)) : '') + '</div>' +
+        '</div>';
+      }).join('');
+    }
+  }
+  $('#otpList').innerHTML = html;
+}
+async function fetchInboxOtpForAccount(a){
+  try{
+    var resp = await trialHelperFetch('/api/inbox-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inbox: a.inbox, email: a.email })
+    }, 65000);
+    var data = null;
+    try{ data = await resp.json(); }catch(_){ data = null; }
+    if(data && data.ok && Array.isArray(data.codes)){
+      a.inboxOtp = { state: 'ok', code: data.latest || (data.codes[0] ? data.codes[0].code : ''), codes: data.codes.slice(0, 15), at: Date.now(), msg: '' };
+      return true;
+    }
+    a.inboxOtp = { state: 'error', code: '', codes: [], at: Date.now(), msg: (data && (data.message || data.code)) || ('HTTP ' + resp.status) };
+    return false;
+  }catch(err){
+    a.inboxOtp = { state: 'error', code: '', codes: [], at: Date.now(), msg: (err && err.name === 'AbortError') ? '查询收件链接超时' : '本地服务未启动或连接中断' };
+    return false;
+  }
+}
+async function queryAllInboxOtp(){
+  if(otpBusy) return;
+  if(!state.accounts.some(function(a){ return !!a.inbox; })){
+    toast('还没有账号配置收件链接，请先按新格式导入（第 4 列为收件链接）', 'error');
+    renderInboxOtpModal();
+    return;
+  }
+  if(!(await ensureTrialHelper(queryAllInboxOtp))) return;
+  otpBusy = true;
+  otpDone = 0;
+  var targets = state.accounts.filter(function(a){ return !!a.inbox; });
+  otpTotal = targets.length;
+  updateOtpRefreshBtn();
+  renderInboxOtpModal();
+  var idx = 0;
+  async function worker(){
+    while(idx < targets.length){
+      var a = targets[idx++];
+      otpWorkingIds.add(a.id);
+      if(otpModalOpen) renderInboxOtpModal();
+      await fetchInboxOtpForAccount(a);
+      otpWorkingIds.delete(a.id);
+      otpDone++;
+      save();
+      refreshRow(a.id);
+      updateOtpRefreshBtn();
+      if(otpModalOpen){
+        var listEl = $('#otpList');
+        var stTop = listEl.scrollTop;
+        renderInboxOtpModal();
+        $('#otpList').scrollTop = stTop;
+      }
+      if(idx < targets.length) await sleep(200);
+    }
+  }
+  var workers = [];
+  for(var w = 0; w < Math.min(3, targets.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  otpBusy = false;
+  otpLastRunAt = Date.now();
+  updateOtpRefreshBtn();
+  renderInboxOtpModal();
+  var okCount = targets.filter(function(a){ return a.inboxOtp && a.inboxOtp.state === 'ok'; }).length;
+  toast('邮箱验证码查询完成：' + okCount + ' / ' + targets.length + ' 个账号读取成功', (okCount < targets.length) ? 'error' : 'success');
+}
+async function queryInboxOtpSingle(id){
+  var a = null;
+  for(var i = 0; i < state.accounts.length; i++){ if(state.accounts[i].id === id){ a = state.accounts[i]; break; } }
+  if(!a || !a.inbox || otpWorkingIds.has(a.id)) return;
+  if(!(await ensureTrialHelper(function(){ queryInboxOtpSingle(id); }))) return;
+  otpWorkingIds.add(a.id);
+  if(otpModalOpen) renderInboxOtpModal();
+  renderDrawer();
+  await fetchInboxOtpForAccount(a);
+  otpWorkingIds.delete(a.id);
+  otpLastRunAt = Date.now();
+  save();
+  refreshRow(a.id);
+  if(otpModalOpen) renderInboxOtpModal();
+}
+function newestOtpAcrossAccounts(){
+  var best = null;
+  state.accounts.forEach(function(a){
+    if(!a.inboxOtp || a.inboxOtp.state !== 'ok' || !a.inboxOtp.codes || !a.inboxOtp.codes.length) return;
+    var top = a.inboxOtp.codes[0];
+    if(!best) best = { code: top.code, ts: top.ts || 0 };
+    else if((top.ts || 0) > best.ts) best = { code: top.code, ts: top.ts || 0 };
+  });
+  return best;
+}
+function copyNewestOtp(){
+  var best = newestOtpAcrossAccounts();
+  if(!best){ toast('还没有查到验证码，先点「查询全部」', 'error'); return; }
+  copyText(best.code, '最新邮箱验证码');
+}
+function copyOtpPairs(){
+  var lines = [];
+  state.accounts.forEach(function(a){
+    if(a.inboxOtp && a.inboxOtp.state === 'ok' && a.inboxOtp.code) lines.push(a.email + '----' + a.inboxOtp.code);
+  });
+  if(!lines.length){ toast('还没有查到验证码，先点「查询全部」', 'error'); return; }
+  copyText(lines.join('\n'), ' ' + lines.length + ' 条「邮箱----验证码」');
+}
+function inboxOtpSectionHTML(a){
+  if(!a.inbox) return '';
+  var working = otpWorkingIds.has(a.id);
+  var io = a.inboxOtp;
+  var btn = '<button class="btn subtle" data-drawer-act="inbox-otp" ' + (working ? 'disabled' : '') + ' style="height:32px;padding:0 11px;font-size:12px">' +
+    (working ? ic('refresh', 'spin') + '<span>查询中…</span>' : ic('refresh') + '<span>' + (io ? '刷新' : '查询验证码') + '</span>') + '</button>';
+  var body = '';
+  if(working){
+    body = '<div class="check-box"><div class="check-info"><span class="check-state">正在读取收件箱…</span><span class="check-sub">经本地服务访问收件链接</span></div></div>';
+  } else if(io && io.state === 'ok' && io.codes && io.codes.length){
+    var top = io.codes[0];
+    var hero = '<div class="check-box" style="align-items:flex-start">' +
+      '<div class="check-info">' +
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><button class="totp-big" data-drawer-act="copy" data-kind="inbox-code" data-code="' + esc(top.code) + '" title="点击复制最新邮箱验证码">' + esc(top.code) + '</button>' + (isFreshOtp(top.ts) ? '<span class="badge ok"><span>最新</span></span>' : '') + '</div>' +
+        '<span class="check-sub">收到时间：' + esc(otpTimeText(top)) + (top.ts ? '（' + esc(otpRelAgo(top.ts)) + '）' : '') + (top.subject ? '<br>主题：' + esc(top.subject) : '') + '</span>' +
+      '</div>' + btn + '</div>';
+    var more = '';
+    if(io.codes.length > 1){
+      more = '<div class="trial-detail" style="margin-top:8px">' +
+        io.codes.slice(1, 8).map(function(c){
+          return fieldHTML(otpTimeText(c) + (c.ts ? ' · ' + otpRelAgo(c.ts) : ''), esc(c.code) + (c.subject ? ' <span style="font-weight:400;color:var(--text-3);font-size:11px">· ' + esc(String(c.subject).slice(0, 24)) + '</span>' : ''), '<button class="mini-btn" data-drawer-act="copy" data-kind="inbox-code" data-code="' + esc(c.code) + '" title="复制验证码">' + ic('copy') + '</button>');
+        }).join('') + '</div>';
+    }
+    body = hero + more;
+  } else if(io && io.state === 'error'){
+    body = '<div class="check-box"><div class="check-info"><span class="badge warn"><span class="dot"></span><span>查询失败</span></span><span class="check-sub">' + esc(io.msg || '读取失败') + ' · ' + fmtDateTime(io.at) + '</span></div>' + btn + '</div>';
+  } else if(io && io.state === 'ok'){
+    body = '<div class="check-box"><div class="check-info"><span class="badge muted"><span class="dot"></span><span>暂无验证码</span></span><span class="check-sub">收件箱里还没有识别到 6 位验证码</span></div>' + btn + '</div>';
+  } else {
+    body = '<div class="check-box"><div class="check-info"><span class="check-state muted">尚未查询</span><span class="check-sub">点击右侧按钮，在线拉取邮箱里的最新验证码</span></div>' + btn + '</div>';
+  }
+  return '<div class="sec">' +
+    '<div class="sec-title">' + ic('mail') + '<span>邮箱验证码</span></div>' +
+    body +
+    '<p class="check-note">数据来自该账号的收件链接，仅用于查看；点击任意验证码即可复制。想一次看所有账号的验证码可用顶栏「邮箱验证码」。</p>' +
+  '</div>';
+}
+
 /* ================= 在线生图（经本地中转服务） ================= */
 var imgBusy = false;
 var imgOptBusy = false;
@@ -2542,6 +2930,7 @@ function applyImport(list){
       cur.token = item.token;
       if(item.inbox) cur.inbox = item.inbox;
       if(!cur.inbox) cur.inbox = '';
+      if(item.inbox && item.inbox !== cur.inbox) cur.inboxOtp = null;
       if(changed){ cur.online = null; cur.trial = null; }
       updated++;
     } else {
@@ -2786,6 +3175,9 @@ function bindEvents(){
         if(code) copyText(code, '验证码');
         else toast('该账号没有可用的 2FA 密钥', 'error');
       }
+      else if(act === 'copy-inbox-otp'){
+        if(a.inboxOtp && a.inboxOtp.code) copyText(a.inboxOtp.code, '邮箱验证码');
+      }
       else if(act === 'detail') openDrawer(a.id);
       return;
     }
@@ -2823,8 +3215,10 @@ function bindEvents(){
       }
       else if(kind === 'promo-id') copyText(el.dataset.promo || '', '活动 ID');
       else if(kind === 'inbox') copyText(a.inbox || '', '收件链接');
+      else if(kind === 'inbox-code') copyText(el.dataset.code || '', '邮箱验证码');
       return;
     }
+    if(act === 'inbox-otp'){ queryInboxOtpSingle(a.id); return; }
     if(act === 'open-inbox'){
       if(a.inbox && /^https?:\/\//i.test(a.inbox)) window.open(a.inbox, '_blank', 'noopener');
       return;
@@ -2885,10 +3279,31 @@ function bindEvents(){
     if((e.ctrlKey || e.metaKey) && e.key === 'Enter'){ e.preventDefault(); runImageGen(); }
   });
 
+  /* 邮箱验证码弹窗 */
+  $('#inboxOtpBtn').addEventListener('click', function(){ openInboxOtpModal(true); });
+  $('#otpClose').addEventListener('click', closeInboxOtpModal);
+  $('#otpCancel').addEventListener('click', closeInboxOtpModal);
+  $('#otpModal').addEventListener('click', function(e){
+    if(e.target === $('#otpModal')){ closeInboxOtpModal(); return; }
+    var tabBtn = e.target.closest('[data-otptab]');
+    if(tabBtn){ setOtpTab(tabBtn.dataset.otptab); return; }
+    var actEl = e.target.closest('[data-otp-act]');
+    if(actEl){
+      var act = actEl.dataset.otpAct;
+      if(act === 'copy') copyText(actEl.dataset.code || '', '邮箱验证码');
+      else if(act === 'refresh-one') queryInboxOtpSingle(actEl.dataset.id);
+    }
+  });
+  $('#otpSearch').addEventListener('input', renderInboxOtpModal);
+  $('#otpRefreshBtn').addEventListener('click', queryAllInboxOtp);
+  $('#otpCopyNewest').addEventListener('click', copyNewestOtp);
+  $('#otpCopyPairs').addEventListener('click', copyOtpPairs);
+
   /* 键盘快捷键 */
   document.addEventListener('keydown', function(e){
     if(e.key === 'Escape'){
       if(!$('#confirmModal').hidden){ settleConfirm(false); return; }
+      if(!$('#otpModal').hidden){ closeInboxOtpModal(); return; }
       if(!$('#imageModal').hidden){ closeImageModal(); return; }
       if(!$('#pasteModal').hidden){ closePasteModal(); return; }
       if(!$('#helperModal').hidden){ closeHelperModal(); return; }
@@ -2899,7 +3314,7 @@ function bindEvents(){
       var t = e.target;
       var tag = t && t.tagName ? t.tagName.toLowerCase() : '';
       if(tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
-      if(!$('#confirmModal').hidden || !$('#imageModal').hidden || !$('#pasteModal').hidden || !$('#helperModal').hidden) return;
+      if(!$('#confirmModal').hidden || !$('#imageModal').hidden || !$('#pasteModal').hidden || !$('#helperModal').hidden || !$('#otpModal').hidden) return;
       e.preventDefault();
       $('#searchInput').focus();
     }
@@ -2961,6 +3376,9 @@ else init();
 window.__gptmgr = {
   parseText: parseText,
   fullLine: fullLine,
+  openInboxOtpModal: openInboxOtpModal,
+  queryAllInboxOtp: queryAllInboxOtp,
+  renderInboxOtpModal: renderInboxOtpModal,
   totpAt: totpAt,
   totpAtTime: function(secret, ms){ return totpAt(secret, Math.floor(ms / 30000)); },
   decodeJwt: decodeJwt,

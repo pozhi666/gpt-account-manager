@@ -1312,6 +1312,113 @@ def _fetch_inbox_text(url, timeout=20):
         return ""
 
 
+def fetch_inbox_codes(inbox, email="", max_items=15):
+    """在线查询某个收件链接的邮箱验证码列表：返回最近多条 [{code, ts, time, subject}]（按时间从新到旧）。"""
+    inbox = str(inbox or "").strip()
+    email = str(email or "").strip()
+    if not inbox or not re.match(r"^https?://", inbox, re.I):
+        return {"ok": False, "code": "bad_inbox", "message": "收件链接无效或为空"}
+    headers = {"User-Agent": UA, "Accept": "text/html,application/json,text/plain,*/*",
+               "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}
+    text = None
+    status = 0
+    # 先试系统代理，不通再直连
+    for opener_kind in ("sys", "direct"):
+        try:
+            if opener_kind == "sys":
+                st, _h, raw = _http("GET", inbox, headers, None, timeout=25)
+                status, text = st, (raw.decode("utf-8", "replace") if raw else "")
+            else:
+                op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                rq = urllib.request.Request(inbox, headers={"User-Agent": UA, "Accept": "*/*"})
+                with op.open(rq, timeout=25) as r:
+                    status, text = r.status, r.read().decode("utf-8", "replace")
+            if status == 200 or text:
+                break
+        except Exception as e:
+            text = None
+            status = 0
+            last_exc = str(e) or type(e).__name__
+    if not text and not status:
+        return {"ok": False, "code": "unreachable", "message": "收件链接连接失败（可能需走代理或链接已失效）", "retryable": True}
+    if status and status >= 400:
+        snippet = _short(text or "", 100)
+        return {"ok": False, "code": "http_%d" % status, "message": "收件链接返回 HTTP %d%s" % (status, ("：" + snippet) if snippet else ""), "retryable": True}
+    raw = text or ""
+    items = []
+    t = raw.lstrip()
+    if t[:1] in "{[":
+        try:
+            data = json.loads(t)
+            arr = data if isinstance(data, list) else None
+            if arr is None and isinstance(data, dict):
+                for k in ("data", "items", "messages", "results", "list", "codes", "otps"):
+                    if isinstance(data.get(k), list):
+                        arr = data[k]
+                        break
+            if arr is not None:
+                bad = _otp_noise_codes(email)
+                for it in arr:
+                    if not isinstance(it, dict):
+                        continue
+                    code = str(it.get("otp") or it.get("code") or it.get("verification_code") or it.get("email_code") or "").strip()
+                    if not re.fullmatch(r"\d{6}", code) or code in bad:
+                        continue
+                    raw_time = it.get("time") or it.get("received_at") or it.get("receivedAt") or it.get("created_at") or it.get("createdAt") or ""
+                    ts = _parse_iso_ts(raw_time)
+                    subj = str(it.get("subject") or it.get("su") or "").strip()
+                    items.append({"code": code, "ts": ts, "time": str(raw_time or ""), "subject": subj})
+            elif isinstance(data, dict) and (data.get("code") or data.get("otp") or data.get("verification_code")):
+                code = str(data.get("code") or data.get("otp") or data.get("verification_code") or "").strip()
+                if re.fullmatch(r"\d{6}", code):
+                    items.append({"code": code, "ts": 0, "time": "", "subject": ""})
+        except Exception:
+            pass
+    if not items and 'class="card"' in raw:
+        from email.utils import parsedate_to_datetime
+        import html as _html
+        cards = re.split(r'(?i)<div class="card"', raw)[1:]
+        for card in cards:
+            su = re.search(r'(?is)class="su"[^>]*>([^<]+)', card)
+            dt = re.search(r'(?is)class="dt"[^>]*>([^<]+)', card)
+            subject = _html.unescape(su.group(1)).strip() if su else ""
+            time_str = _html.unescape(dt.group(1)).strip() if dt else ""
+            ts = 0.0
+            if time_str:
+                try:
+                    ts = parsedate_to_datetime(re.sub(r"\s*\([^)]*\)\s*$", "", time_str)).timestamp()
+                except Exception:
+                    ts = 0.0
+            low = subject.lower()
+            if any(k in low for k in ("new plan", "subscription", "receipt", "invoice", "payment", "プラン", "領収")) and "code" not in low:
+                continue
+            cs = _extract_otp_codes(card, email)
+            if cs:
+                items.append({"code": cs[0], "ts": ts, "time": time_str, "subject": subject})
+    if not items:
+        cs = _inbox_otp_candidates(raw, email, 0)
+        for c in cs:
+            items.append({"code": c, "ts": 0, "time": "", "subject": ""})
+
+    items.sort(key=lambda x: x.get("ts") or 0, reverse=True)
+    seen = set()
+    uniq = []
+    for it in items:
+        key = (it["code"], round(it.get("ts") or 0))
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(it)
+        if len(uniq) >= max_items:
+            break
+    return {
+        "ok": True,
+        "latest": uniq[0]["code"] if uniq else "",
+        "count": len(uniq),
+        "codes": uniq,
+    }
+
+
 def _poll_inbox_otp(inbox, email="", not_before=0, baseline=None, timeout=95):
     """轮询收件链接直到拿到新验证码。返回 (code, err)。"""
     inbox = str(inbox or "").strip()
@@ -1653,7 +1760,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/ping", "/"):
-            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set", "token-refresh"]})
+            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set", "token-refresh", "inbox-otp"]})
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
@@ -1688,6 +1795,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = memory_set(token, enabled, disable_search)
             except Exception as e:  # 兜底：不让单个异常打断服务
                 result = _img_fail("upstream_error", "本地服务异常：" + _short(str(e) or type(e).__name__, 120), 0, retryable=True)
+            self._json(200, result)
+        elif path == "/api/inbox-otp":
+            inbox = str(body.get("inbox") or "").strip()
+            email = str(body.get("email") or "").strip()
+            try:
+                result = fetch_inbox_codes(inbox, email)
+            except Exception as e:
+                result = {"ok": False, "code": "upstream_error", "message": "查询异常：" + _short(str(e) or type(e).__name__, 120), "retryable": True}
             self._json(200, result)
         elif path == "/api/token-refresh":
             email = str(body.get("email") or "").strip()
