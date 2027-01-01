@@ -388,6 +388,26 @@ button{font-family:inherit}
   overflow:hidden;display:flex;flex-direction:column;animation:pop .22s cubic-bezier(.2,.9,.3,1.15);
 }
 .modal.sm{width:min(420px,100%)}
+.modal.renew{width:min(540px,100%)}
+.otp-hist-list{border:1px solid var(--border);border-radius:11px;margin-top:8px;overflow:hidden;background:var(--surface-2)}
+.otp-hist-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-bottom:1px solid var(--border)}
+.otp-hist-row:last-child{border-bottom:none}
+.otp-hist-when{flex:1;min-width:0;font-size:11.5px;color:var(--text-3);line-height:1.45;overflow-wrap:anywhere}
+.otp-hist-when b{display:block;color:var(--text-2);font-weight:600;font-family:var(--font-mono);font-size:11.5px}
+.otp-hist-val{display:flex;align-items:center;gap:6px;flex:none}
+.otp-hist-code{background:none;border:none;padding:2px 4px;font-family:var(--font-mono);font-size:15.5px;font-weight:700;letter-spacing:.04em;color:var(--text);cursor:pointer;border-radius:6px}
+.otp-hist-code:hover{color:var(--primary);background:var(--surface-3)}
+.renew-opt-list{display:flex;flex-direction:column;gap:10px}
+.renew-opt{display:flex;gap:11px;align-items:flex-start;padding:12px 13px;border:1.5px solid var(--border);border-radius:12px;cursor:pointer;transition:border-color .15s,background .15s;background:var(--surface)}
+.renew-opt:hover{border-color:var(--primary-soft,var(--border))}
+.renew-opt.is-on{border-color:var(--primary);background:var(--primary-soft,rgba(16,163,127,.07))}
+.renew-opt input[type=radio]{margin:3px 0 0;accent-color:var(--primary);flex:none}
+.renew-opt-txt > b{display:block;font-size:13.5px;color:var(--text);margin-bottom:3px}
+.renew-opt-txt span{display:block;font-size:12px;color:var(--text-2);line-height:1.6}
+.renew-opt-txt span b{display:inline;font-size:inherit;color:var(--text);margin:0;font-weight:600}
+.renew-scope{display:flex;align-items:center;gap:8px;margin-top:13px;font-size:12.5px;color:var(--text-2);cursor:pointer;user-select:none}
+.renew-scope input{accent-color:var(--primary)}
+.renew-scope-info{margin-top:10px;padding:9px 12px;border-radius:9px;background:var(--surface-2);font-size:12px;color:var(--text-2);line-height:1.6}
 .modal-head{padding:18px 20px 0;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex:none}
 .modal-title{font-size:16px;font-weight:700;margin:0;line-height:1.4}
 .modal-desc{font-size:12.5px;color:var(--text-3);margin:4px 0 0;line-height:1.6}
@@ -640,7 +660,7 @@ button{font-family:inherit}
       <button class="btn ghost" id="inboxOtpBtn" title="在线查询所有邮箱验证码和最近的验证码（需要有收件链接）"><svg class="ic" aria-hidden="true"><use href="#i-mail"></use></svg><span class="label">邮箱验证码</span></button>
       <button class="btn ghost" id="trialBtn" title="批量查询所有账号是否有 Plus 试用权益"><svg class="ic" aria-hidden="true"><use href="#i-gift"></use></svg><span class="label">试用查询</span></button>
       <button class="btn ghost" id="memoryBtn" title="批量关闭所有账号的记忆（记忆 + 搜索中使用记忆）"><svg class="ic" aria-hidden="true"><use href="#i-x-circle"></use></svg><span class="label">关闭记忆</span></button>
-      <button class="btn ghost" id="renewBtn" title="批量用账号密码+2FA 自动登录，为无 Token/已失效/即将过期的账号换新 Token"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg><span class="label">换新Token</span></button>
+      <button class="btn ghost" id="renewBtn" title="换新 Token：可选账号密码换新或纯验证码换新"><svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg><span class="label">换新Token</span></button>
       <button class="btn ghost" id="imageBtn" title="在线生图：自动挑选一个可用账号生成图片"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg><span class="label">在线生图</span></button>
       <button class="btn ghost" id="exportBtn" title="导出为原始 TXT 格式">
         <svg class="ic" aria-hidden="true"><use href="#i-download"></use></svg><span class="label">导出</span>
@@ -832,6 +852,45 @@ button{font-family:inherit}
         <button class="btn ghost sm2" id="otpCopyPairs" title="每个账号一行：邮箱----最新验证码">复制账号-验证码</button>
       </div>
       <button class="btn ghost" id="otpCancel">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 换新 Token 方式选择弹窗 ===== -->
+<div class="modal-backdrop" id="renewModal" hidden>
+  <div class="modal renew" role="dialog" aria-modal="true" aria-labelledby="renewModalTitle">
+    <div class="modal-head">
+      <div>
+        <h3 class="modal-title" id="renewModalTitle">换新 Token</h3>
+        <p class="modal-desc">选择自动登录方式，通过本地服务在线登录 OpenAI 换取新 Token</p>
+      </div>
+      <button class="icon-btn" id="renewClose" title="关闭" style="width:32px;height:32px">
+        <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="renew-opt-list" id="renewOptList">
+        <label class="renew-opt is-on" data-renewmode="password">
+          <input type="radio" name="renewModeRadio" value="password" checked>
+          <div class="renew-opt-txt">
+            <b>账号密码换新</b>
+            <span>用「邮箱 + 密码 + 2FA」自动登录；若被要求邮箱验证码且有收件链接会自动取码。适合密码正确的账号。</span>
+          </div>
+        </label>
+        <label class="renew-opt" data-renewmode="email_otp">
+          <input type="radio" name="renewModeRadio" value="email_otp">
+          <div class="renew-opt-txt">
+            <b>纯验证码换新（不需要密码）</b>
+            <span>只提交邮箱，自动从「收件链接」读取 OpenAI 发来的邮箱验证码完成登录；若账号开启 2FA 会用 2FA 密钥自动完成验证。适合密码错误或改过密码的号，但<b>必须有收件链接</b>。</span>
+          </div>
+        </label>
+      </div>
+      <label class="renew-scope"><input type="checkbox" id="renewForceAll"> 包含 Token 仍然有效的账号（全部强制换新）</label>
+      <div class="renew-scope-info" id="renewScopeInfo"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="renewCancel">取消</button>
+      <button class="btn primary" id="renewStartBtn">开始换新</button>
     </div>
   </div>
 </div>
@@ -2145,9 +2204,20 @@ function updateRenewBtn(done, total){
     btn.innerHTML = ic('refresh') + '<span class="label">换新Token</span>';
   }
 }
+var renewModalMode = 'password';
+var renewModalOpen = false;
+var renewWorkingModes = {};
+
+function canLoginWithMode(a, mode){
+  return mode === 'email_otp' ? !!(a.inbox && a.inbox) : !!a.password;
+}
+function renewModeLabel(mode){
+  return mode === 'email_otp' ? '纯验证码换新' : '账号密码换新';
+}
 /* 判断账号是否需要换新：无 Token / 已失效 / 已过期 / 24 小时内到期 */
-function renewNeeded(a){
-  if(!a.password) return false;
+function renewNeeded(a, mode){
+  mode = mode || 'password';
+  if(!canLoginWithMode(a, mode)) return false;
   if(!a.token) return true;
   if(a.online && a.online.state === 'invalid') return true;
   var inf = infoMap.get(a.id);
@@ -2155,13 +2225,14 @@ function renewNeeded(a){
   return (inf.exp * 1000 - Date.now()) < 24 * 3600 * 1000;
 }
 /* 单账号换新：登录 → 替换本地 Token。返回 null 表示成功 */
-async function renewForAccount(a){
+async function renewForAccount(a, mode){
+  mode = mode || 'password';
   var data = null;
   try{
     var resp = await trialHelperFetch('/api/token-refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: a.email, password: a.password, secret: a.secret, inbox: a.inbox || '' })
+      body: JSON.stringify({ email: a.email, password: mode === 'email_otp' ? '' : a.password, secret: a.secret, inbox: a.inbox || '', mode: mode })
     }, 320000);
     try{ data = await resp.json(); }catch(_){ data = null; }
     if(!data) return { err: '本地服务返回异常（HTTP ' + resp.status + '）' };
@@ -2173,12 +2244,37 @@ async function renewForAccount(a){
     a.token = data.token;
     a.online = null;
     infoMap.set(a.id, decodeJwt(data.token));
-    a.renew = { state: 'ok', at: Date.now(), msg: '' };
+    a.renew = { state: 'ok', at: Date.now(), msg: '', mode: mode };
     save();
     return null;
   }
-  a.renew = { state: 'error', at: Date.now(), msg: data.message || data.code || '换新失败' };
+  a.renew = { state: 'error', at: Date.now(), msg: data.message || data.code || '换新失败', mode: mode };
+  save();
   return { err: data.message || data.code || '换新失败', code: data.code, retryable: data.retryable };
+}
+async function ensureRenewBackend(mode){
+  mode = mode || 'password';
+  if(!(await ensureTrialHelper())) return false;
+  if(mode === 'email_otp'){
+    var check = async function(){
+      try{
+        var r = await trialHelperFetch('/ping', { method: 'GET' }, 5000);
+        var j = await r.json();
+        return !!(j && Array.isArray(j.features) && j.features.indexOf('email-otp-renew') !== -1);
+      }catch(_){ return false; }
+    };
+    if(!(await check())){
+      var again = await askConfirm({
+        title: '本地服务版本过旧，不支持「纯验证码换新」',
+        message: '纯验证码换新需要新版本的本地中转服务。请关闭电脑上正在运行的本地服务黑框，重新双击最新分享包里的「启动Plus试用查询.bat」（或者解压最新 zip 覆盖旧文件后再启动）。完成后点击下方按钮重试。',
+        confirmText: '我已重启本地服务，重试',
+        danger: false
+      });
+      if(!again) return false;
+      if(!(await check())){ toast('仍未检测到新版本地服务，请先解压最新分享包覆盖后重启 .bat', 'error'); return false; }
+    }
+  }
+  return await ensureCurlCffi();
 }
 async function ensureCurlCffi(){
   var probe = await trialHelperFetch('/api/token-refresh', {
@@ -2208,49 +2304,52 @@ async function ensureCurlCffi(){
     return false;
   }
 }
-/* 详情抽屉：单账号换新 */
-async function renewSingle(id){
+/* 详情抽屉：单账号换新（支持 password / email_otp 两种模式） */
+async function renewSingle(id, mode){
+  mode = mode || 'password';
   var a = null;
   for(var i = 0; i < state.accounts.length; i++){ if(state.accounts[i].id === id){ a = state.accounts[i]; break; } }
   if(!a || renewWorkingIds.has(id) || renewBusy) return;
-  if(!a.password){ toast('该账号没有保存密码，无法自动登录换新', 'error'); return; }
-  if(!(await ensureTrialHelper(function(){ renewSingle(id); }))) return;
-  if(!(await ensureCurlCffi())) return;
+  if(mode === 'email_otp' && !a.inbox){ toast('纯验证码换新需要收件链接，请先导入带「收件链接」的新格式文本补全', 'error'); return; }
+  if(mode === 'password' && !a.password){ toast('该账号没有保存密码，可改用「纯验证码换新」（需有收件链接）', 'error'); return; }
+  if(!(await ensureRenewBackend(mode))) return;
   renewWorkingIds.add(id);
+  renewWorkingModes[id] = mode;
   renderDrawer();
-  var res = await renewForAccount(a);
+  var res = await renewForAccount(a, mode);
   renewWorkingIds.delete(id);
+  delete renewWorkingModes[id];
   refreshRow(a.id);
   if(!res){
-    toast('Token 已换新（' + a.email + '）', 'success');
+    toast(renewModeLabel(mode) + '成功，Token 已更新（' + a.email + '）', 'success');
   } else {
     toast('换新失败：' + res.err, 'error');
   }
   renderAll();
 }
-/* 批量换新需要刷新的账号（顺序执行，间隔随机 3~6 秒降低风控风险） */
-async function renewAll(){
+/* 批量换新：顺序执行，间隔随机 3~6 秒降低风控风险 */
+async function runBatchRenew(mode, forceAll){
   if(renewBusy) return;
+  mode = mode || 'password';
   if(!state.accounts.length){ toast('还没有账号', 'error'); return; }
-  if(!(await ensureTrialHelper(renewAll))) return;
-  var targets = state.accounts.filter(renewNeeded);
-  if(!targets.length){ toast('所有账号的 Token 都还有 24 小时以上有效期，且没有已失效的号', 'success'); return; }
-  var ok = await askConfirm({
-    title: '批量换新 Token？',
-    message: '将用账号密码 + 2FA 自动登录 OpenAI，为 ' + targets.length + ' 个账号换取新 Token（仅处理无 Token / 已失效 / 已过期 / 24 小时内到期的账号）。注意：自动登录属于敏感操作，同一 IP 频繁登录可能触发风控，工具会按顺序执行并随机间隔 3~6 秒。确定继续？',
-    confirmText: '开始换新',
-    danger: false
+  var targets = state.accounts.filter(function(a){
+    return forceAll ? canLoginWithMode(a, mode) : renewNeeded(a, mode);
   });
-  if(!ok) return;
-  if(!(await ensureCurlCffi())) return;
+  if(!targets.length){ toast(mode === 'email_otp' ? '没有满足条件的账号（纯验证码换新需要账号配置收件链接）' : '没有需要换新的账号', 'error'); return; }
+  if(!(await ensureRenewBackend(mode))) return;
+  closeRenewModal();
   renewBusy = true;
   updateRenewBtn();
   var done = 0, okCount = 0, failed = 0;
   var total = targets.length;
   for(var i = 0; i < targets.length; i++){
     var a = targets[i];
+    renewWorkingIds.add(a.id);
+    renewWorkingModes[a.id] = mode;
     refreshRow(a.id);
-    var res = await renewForAccount(a);
+    var res = await renewForAccount(a, mode);
+    renewWorkingIds.delete(a.id);
+    delete renewWorkingModes[a.id];
     if(!res) okCount++; else failed++;
     done++;
     updateRenewBtn(done, total);
@@ -2261,36 +2360,81 @@ async function renewAll(){
   renewBusy = false;
   updateRenewBtn();
   renderAll();
-  toast('换新完成：成功 ' + okCount + ' 个' + (failed ? '，失败 ' + failed + ' 个' : ''), failed ? 'error' : 'success');
+  toast(renewModeLabel(mode) + '完成：成功 ' + okCount + ' 个' + (failed ? '，失败 ' + failed + ' 个' : ''), failed ? 'error' : 'success');
+}
+async function renewAll(){
+  openRenewModal();
+}
+function openRenewModal(initialMode){
+  if(renewBusy){ toast('正在批量换新中，请稍候…'); return; }
+  renewModalMode = initialMode || 'password';
+  renewModalOpen = true;
+  $('#renewModal').hidden = false;
+  renderRenewModal();
+}
+function closeRenewModal(){
+  renewModalOpen = false;
+  $('#renewModal').hidden = true;
+}
+function setRenewModalMode(mode){
+  renewModalMode = mode;
+  var radios = document.querySelectorAll('input[name="renewModeRadio"]');
+  for(var i = 0; i < radios.length; i++) radios[i].checked = (radios[i].value === mode);
+  renderRenewModal();
+}
+function renderRenewModal(){
+  if(!renewModalOpen) return;
+  var cards = document.querySelectorAll('#renewOptList .renew-opt');
+  for(var i = 0; i < cards.length; i++) cards[i].classList.toggle('is-on', cards[i].dataset.renewmode === renewModalMode);
+  var forceAll = $('#renewForceAll').checked;
+  var eligible = state.accounts.filter(function(a){ return forceAll ? canLoginWithMode(a, renewModalMode) : renewNeeded(a, renewModalMode); });
+  var canCred = state.accounts.filter(function(a){ return canLoginWithMode(a, renewModalMode); }).length;
+  var lackCred = state.accounts.length - canCred;
+  var freshCount = canCred - eligible.length;
+  var info = '<b>本次将换新 ' + eligible.length + ' 个账号</b>（' + renewModeLabel(renewModalMode) + '）';
+  if(freshCount && !forceAll) info += ' · 跳过 ' + freshCount + ' 个 Token 仍有效的账号';
+  if(lackCred) info += ' · 跳过 ' + lackCred + ' 个缺少「' + (renewModalMode === 'email_otp' ? '收件链接' : '密码') + '」的账号';
+  info += '<br>按顺序登录，账号之间随机间隔 3~6 秒以降低风控；' + (renewModalMode === 'email_otp' ? '若账号开启了 2FA 需已配置 2FA 密钥才能自动完成验证。' : '登录中途被要求的邮箱验证码会自动从收件链接读取。');
+  $('#renewScopeInfo').innerHTML = info;
+  $('#renewStartBtn').disabled = eligible.length === 0;
+  $('#renewStartBtn').textContent = eligible.length ? ('开始换新（' + eligible.length + ' 个）') : '没有可换新的账号';
 }
 function renewSectionHTML(a){
   var working = renewWorkingIds.has(a.id);
+  var wmode = renewWorkingModes[a.id] || 'password';
   var r = a.renew;
-  var canBtn = !!a.password && !working && !renewBusy;
+  var canPass = !!a.password && !working && !renewBusy;
+  var canOtp = !!a.inbox && !working && !renewBusy;
   var info = '';
   if(working){
-    info = '<span class="check-state">正在自动登录换新 Token…</span><span class="check-sub">邮箱 + 密码 + 2FA 全流程协议登录' + (a.inbox ? '；若被要求邮箱验证码会自动从收件链接取码（最多等约 1~2 分钟）' : '') + '</span>';
-  } else if(!a.password){
-    info = '<span class="badge muted"><span>无法自动换新</span></span><span class="check-sub">该账号没有保存密码，无法自动登录（导入时可带上密码列）</span>';
+    info = '<span class="check-state">正在「' + renewModeLabel(wmode) + '」…</span><span class="check-sub">' +
+      (wmode === 'email_otp' ? '不提交密码：自动从收件链接读取邮箱验证码' + (a.secret ? '，并用 2FA 密钥自动过二次验证' : '') + '（约 15~90 秒）'
+                             : '邮箱 + 密码 + 2FA 登录' + (a.inbox ? '；被要求邮箱验证码时自动从收件链接取码' : '')) + '</span>';
   } else if(r && r.state === 'ok'){
     var inf = infoMap.get(a.id);
     var expTxt = (inf && inf.exp) ? esc(fmtDateTime(inf.exp * 1000)) : '—';
-    info = '<span class="badge ok"><span class="dot"></span><span>上次换新成功</span></span>' +
+    info = '<span class="badge ok"><span class="dot"></span><span>' + renewModeLabel(r.mode || 'password') + '成功</span></span>' +
       '<span class="check-sub">新 Token 到期：' + expTxt + ' · ' + fmtDateTime(r.at) + '</span>';
   } else if(r && r.state === 'error'){
-    info = '<span class="badge warn"><span class="dot"></span><span>上次换新失败</span></span>' +
+    info = '<span class="badge warn"><span class="dot"></span><span>' + renewModeLabel(r.mode || 'password') + '失败</span></span>' +
       '<span class="check-sub">' + esc(r.msg || '换新失败') + ' · ' + fmtDateTime(r.at) + '</span>';
   } else {
-    var otpHint = a.inbox ? '已配置收件链接，被要求邮箱验证码时自动取码' : '未配置收件链接：被要求邮箱验证码时无法自动取码（建议用新发货格式重新导入）';
-    info = '<span class="check-state muted">尚未换新</span><span class="check-sub">用保存的账号密码 + 2FA 自动登录换新 Token；' + otpHint + '</span>';
+    var sub = '';
+    if(!a.password && !a.inbox) sub = '该账号既没保存密码也没配置收件链接，无法自动换新；请重新导入完整格式文本';
+    else if(!a.password) sub = '未保存密码：可直接用「纯验证码换新」；密码换新按钮需先补密码';
+    else if(!a.inbox) sub = '已保存密码：可用「账号密码换新」；补全收件链接后也可用「纯验证码换新」';
+    else sub = '两种方式都可用：密码正确选「账号密码换新」，密码有误或改过密码选「纯验证码换新」';
+    info = '<span class="check-state muted">选择一种方式在线换新</span><span class="check-sub">' + esc(sub) + '</span>';
   }
   return '<div class="sec">' +
     '<div class="sec-title">' + ic('refresh') + '<span>换新 Token（自动登录）</span></div>' +
-    '<div class="check-box"><div class="check-info">' + info + '</div>' +
-      '<button class="btn subtle" data-drawer-act="renew" ' + (canBtn ? '' : 'disabled') + ' style="height:32px;padding:0 11px;font-size:12px">' +
-        (working ? ic('refresh', 'spin') + '<span>登录中…</span>' : ic('refresh') + '<span>账号密码换新</span>') + '</button>' +
+    '<div class="check-box" style="flex-direction:column;align-items:stretch;gap:10px"><div class="check-info">' + info + '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn subtle" data-drawer-act="renew" ' + (canPass ? '' : 'disabled') + (a.password ? '' : ' title="该账号未保存密码"') + ' style="height:32px;padding:0 11px;font-size:12px">' + ic('refresh') + '<span>账号密码换新</span></button>' +
+        '<button class="btn subtle" data-drawer-act="renew-otp" ' + (canOtp ? '' : 'disabled') + (a.inbox ? ' title="不使用密码，用收件链接里的邮箱验证码登录（有 2FA 自动验证）"' : ' title="需要收件链接（发货格式第 4 列）"') + ' style="height:32px;padding:0 11px;font-size:12px">' + ic('zap') + '<span>纯验证码换新</span></button>' +
+      '</div>' +
     '</div>' +
-    '<p class="check-note">通过 OpenAI 登录接口（chatgpt.com / auth.openai.com）用该账号自己的凭证登录换取新 Token；若被要求邮箱验证码，会自动打开「收件链接」读取验证码并提交。密码、2FA 密钥与收件链接只在本机使用，不会上传到任何第三方。同一 IP 频繁登录可能触发风控，批量换新请使用顶栏按钮（自动限速）。</p>' +
+    '<p class="check-note">纯验证码换新 = 只提交邮箱 → 从收件链接自动读取 OpenAI 邮箱验证码 → 若账号开启 2FA 自动用 2FA 密钥完成二次验证 → 换取新 Token，全程不需要密码。凭证只在本机使用。</p>' +
   '</div>';
 }
 
@@ -2565,9 +2709,13 @@ function inboxOtpSectionHTML(a){
       '</div>' + btn + '</div>';
     var more = '';
     if(io.codes.length > 1){
-      more = '<div class="trial-detail" style="margin-top:8px">' +
+      more = '<div class="otp-hist-list">' +
         io.codes.slice(1, 8).map(function(c){
-          return fieldHTML(otpTimeText(c) + (c.ts ? ' · ' + otpRelAgo(c.ts) : ''), esc(c.code) + (c.subject ? ' <span style="font-weight:400;color:var(--text-3);font-size:11px">· ' + esc(String(c.subject).slice(0, 24)) + '</span>' : ''), '<button class="mini-btn" data-drawer-act="copy" data-kind="inbox-code" data-code="' + esc(c.code) + '" title="复制验证码">' + ic('copy') + '</button>');
+          return '<div class="otp-hist-row">' +
+            '<div class="otp-hist-when"' + (c.subject ? ' title="' + esc(c.subject) + '"' : '') + '><b>' + esc(otpTimeText(c)) + '</b>' + (c.ts ? esc(otpRelAgo(c.ts)) : '') + '</div>' +
+            '<div class="otp-hist-val"><button class="otp-hist-code" data-drawer-act="copy" data-kind="inbox-code" data-code="' + esc(c.code) + '" title="点击复制验证码">' + esc(c.code) + '</button>' +
+            '<button class="mini-btn" data-drawer-act="copy" data-kind="inbox-code" data-code="' + esc(c.code) + '" title="复制验证码">' + ic('copy') + '</button></div>' +
+          '</div>';
         }).join('') + '</div>';
     }
     body = hero + more;
@@ -3119,7 +3267,23 @@ function bindEvents(){
   $('#checkAllBtn').addEventListener('click', checkAllAccounts);
   $('#trialBtn').addEventListener('click', queryAllTrials);
   $('#memoryBtn').addEventListener('click', disableAllMemory);
-  $('#renewBtn').addEventListener('click', renewAll);
+  $('#renewBtn').addEventListener('click', function(){ openRenewModal('password'); });
+  $('#renewClose').addEventListener('click', closeRenewModal);
+  $('#renewCancel').addEventListener('click', closeRenewModal);
+  $('#renewModal').addEventListener('click', function(e){
+    if(e.target === $('#renewModal')) closeRenewModal();
+  });
+  $('#renewOptList').addEventListener('click', function(e){
+    var card = e.target.closest('.renew-opt');
+    if(card) setTimeout(function(){ setRenewModalMode(card.dataset.renewmode); }, 0);
+  });
+  $('#renewOptList').addEventListener('change', function(e){
+    if(e.target && e.target.name === 'renewModeRadio') setRenewModalMode(e.target.value);
+  });
+  $('#renewForceAll').addEventListener('change', renderRenewModal);
+  $('#renewStartBtn').addEventListener('click', function(){
+    runBatchRenew(renewModalMode, $('#renewForceAll').checked);
+  });
   $('#exportBtn').addEventListener('click', exportTxt);
   $('#copySimpleAllBtn').addEventListener('click', copySimpleAll);
   $('#pasteBtn').addEventListener('click', openPasteModal);
@@ -3234,7 +3398,8 @@ function bindEvents(){
     if(act === 'check'){ checkSingle(a.id); return; }
     if(act === 'trial'){ checkTrialSingle(a.id); return; }
     if(act === 'memory'){ memorySetSingle(a.id); return; }
-    if(act === 'renew'){ renewSingle(a.id); return; }
+    if(act === 'renew'){ renewSingle(a.id, 'password'); return; }
+    if(act === 'renew-otp'){ renewSingle(a.id, 'email_otp'); return; }
     if(act === 'delete'){ deleteAccount(a.id); return; }
   });
 
@@ -3304,6 +3469,7 @@ function bindEvents(){
     if(e.key === 'Escape'){
       if(!$('#confirmModal').hidden){ settleConfirm(false); return; }
       if(!$('#otpModal').hidden){ closeInboxOtpModal(); return; }
+      if(!$('#renewModal').hidden){ closeRenewModal(); return; }
       if(!$('#imageModal').hidden){ closeImageModal(); return; }
       if(!$('#pasteModal').hidden){ closePasteModal(); return; }
       if(!$('#helperModal').hidden){ closeHelperModal(); return; }
@@ -3314,7 +3480,7 @@ function bindEvents(){
       var t = e.target;
       var tag = t && t.tagName ? t.tagName.toLowerCase() : '';
       if(tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) return;
-      if(!$('#confirmModal').hidden || !$('#imageModal').hidden || !$('#pasteModal').hidden || !$('#helperModal').hidden || !$('#otpModal').hidden) return;
+      if(!$('#confirmModal').hidden || !$('#imageModal').hidden || !$('#pasteModal').hidden || !$('#helperModal').hidden || !$('#otpModal').hidden || !$('#renewModal').hidden) return;
       e.preventDefault();
       $('#searchInput').focus();
     }
@@ -3377,6 +3543,9 @@ window.__gptmgr = {
   parseText: parseText,
   fullLine: fullLine,
   openInboxOtpModal: openInboxOtpModal,
+  openRenewModal: openRenewModal,
+  setRenewModalMode: setRenewModalMode,
+  renewSingle: renewSingle,
   queryAllInboxOtp: queryAllInboxOtp,
   renderInboxOtpModal: renderInboxOtpModal,
   totpAt: totpAt,

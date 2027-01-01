@@ -1444,52 +1444,133 @@ def _poll_inbox_otp(inbox, email="", not_before=0, baseline=None, timeout=95):
     return "", "otp_timeout"
 
 
-def _complete_email_otp(ctx, verified, email, device_id, inbox):
-    """登录被要求邮箱验证码：请求发码 → 从收件链接读取 → 提交验证。返回新的状态 payload。"""
+def _send_email_otp_once(ctx, verified, device_id, email):
+    """触发一次邮箱验证码发送；兼容不同接口版本（不发送会被拒绝的 device_id）。"""
+    send_url = AUTH_ORIGIN + "/api/accounts/email-otp/send"
+    hop = _next_hop(verified)
+    if hop and "email-otp/send" in hop:
+        r = ctx.req("GET", _resolve_url(hop), ctx._nav_headers(AUTH_ORIGIN + "/email-verification", True), allow_redirects=False)
+        st = int(getattr(r, "status_code", 0) or 0)
+        if st in (301, 302, 303, 307, 308):
+            loc = str(r.headers.get("location") or "")
+            if loc:
+                r = ctx.req("GET", _resolve_url(loc), ctx._nav_headers(AUTH_ORIGIN + "/email-verification", True), allow_redirects=False)
+        if int(getattr(r, "status_code", 0) or 0) < 400:
+            return
+    # OpenAI 当前接口不接受 device_id（会报 unknown_parameter），优先空 JSON
+    last_err = None
+    for payload, flow in (({}, "email_otp_send"), ({}, None), ({"email": email}, None)):
+        try:
+            ctx.post_auth_json(send_url, payload, referer=AUTH_ORIGIN + "/email-verification", flow=flow, step="email-otp/send")
+            return
+        except _RenewError as e:
+            last_err = e
+            if e.code not in ("http_400", "http_404"):
+                raise
+    if last_err is not None:
+        raise last_err
+
+
+def _validate_email_otp(ctx, code):
+    resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/email-otp/validate", {"code": code},
+                              referer=AUTH_ORIGIN + "/email-verification",
+                              flow="email_otp_validate", step="email-otp/validate")
+    return _json_of(resp)
+
+
+def _complete_email_otp(ctx, verified, email, device_id, inbox, baseline=None, not_before=0):
+    """邮箱验证码取码并提交：优先吃 OpenAI 已自动发出的码，没收到再主动重发；验证码错误自动换新码重试。"""
     if not inbox:
         raise _RenewError("email_otp_required",
-                          "该账号此次登录被 OpenAI 要求输入「邮箱验证码」，但账号没有收件链接（发货格式第 4 列），无法自动取码；请用新格式重新导入该账号", retryable=True)
-    base_text = _fetch_inbox_text(inbox)
-    baseline = set(_inbox_otp_candidates(base_text, email, 0)) if base_text else set()
-    send_url = AUTH_ORIGIN + "/api/accounts/email-otp/send"
+                          "该账号此次登录需要「邮箱验证码」，但未配置收件链接（发货格式第 4 列），无法自动取码；请用新格式重新导入该账号", retryable=True)
+    if baseline is None:
+        base_text = _fetch_inbox_text(inbox)
+        baseline = set(_inbox_otp_candidates(base_text, email, 0)) if base_text else set()
+    baseline = set(baseline)
+    tried = set()
+    not_before = float(not_before or time.time())
     last_err = ""
-    for attempt in range(2):
-        sent_at = time.time()
+
+    # 先等 OpenAI 提交邮箱后自动发出的验证码（实测约 10~15 秒送达）
+    code, ierr = _poll_inbox_otp(inbox, email, not_before, baseline, timeout=35)
+    if code:
+        baseline.add(code)
+        tried.add(code)
         try:
-            if attempt == 0:
-                hop = _next_hop(verified)
-                hopped = False
-                if hop and "email-otp/send" in hop:
-                    r = ctx.req("GET", _resolve_url(hop), ctx._nav_headers(AUTH_ORIGIN + "/email-verification", True), allow_redirects=True)
-                    hopped = int(getattr(r, "status_code", 0) or 0) < 400
-                if not hopped:
-                    ctx.post_auth_json(send_url, {"device_id": device_id, "email": email},
-                                       referer=AUTH_ORIGIN + "/email-verification", step="email-otp/send")
-            else:
-                ctx.post_auth_json(send_url, {"device_id": device_id, "email": email},
-                                   referer=AUTH_ORIGIN + "/email-verification", step="email-otp/send")
-        except _RenewError as e_send:
-            last_err = e_send.message
-        code, ierr = _poll_inbox_otp(inbox, email, sent_at, baseline, timeout=95)
-        if not code:
-            last_err = last_err or ("收件链接里没读到新的验证码（%s）" % ierr)
-            continue
-        try:
-            resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/email-otp/validate", {"code": code},
-                                      referer=AUTH_ORIGIN + "/email-verification",
-                                      flow="email_otp_validate", step="email-otp/validate")
-            return _json_of(resp)
+            return _validate_email_otp(ctx, code)
         except _RenewError as e_val:
             last_err = e_val.message
-            # 验证码错误/过期：再试一次（重新发码 + 取新码）
-            if e_val.code in ("http_400", "http_401", "http_422"):
+            if e_val.code not in ("http_400", "http_401", "http_422"):
+                raise
+
+    # 没收到自动码或旧码被拒：主动请求重发，最多两轮
+    for attempt in range(2):
+        try:
+            _send_email_otp_once(ctx, verified, device_id, email)
+        except _RenewError as e_send:
+            last_err = e_send.message
+        sent_at = time.time()
+        deadline = time.time() + 95
+        got = False
+        while time.time() < deadline and not got:
+            text = _fetch_inbox_text(inbox)
+            cands = _inbox_otp_candidates(text, email, sent_at)
+            for c in cands:
+                if c in baseline or c in tried:
+                    continue
+                baseline.add(c)
+                tried.add(c)
+                got = True
+                try:
+                    return _validate_email_otp(ctx, c)
+                except _RenewError as e_val:
+                    last_err = e_val.message
+                    if e_val.code not in ("http_400", "http_401", "http_422"):
+                        raise
+                    break
+            if not got:
+                time.sleep(2.5)
+        if not got and not last_err:
+            last_err = "收件链接里没读到新的验证码"
+    raise _RenewError("email_otp_failed", "邮箱验证码登录未完成：" + (last_err or "收件超时未收到新验证码"), retryable=True)
+
+
+def _mfa_verify_if_needed(ctx, payload, secret, force=False):
+    """若当前处于 TOTP 2FA 挑战页，用 2FA 密钥生成动态码完成校验。"""
+    page = _page_type(payload)
+    factor_id = _totp_factor_id(payload)
+    is_mfa = page in ("mfa_challenge", "mfa_verify", "2fa") or (force and bool(factor_id))
+    if not is_mfa:
+        return payload, False
+    if not secret:
+        raise _RenewError("totp_factor_missing", "该账号开启了二次验证（2FA），但未保存 2FA 密钥，无法生成动态验证码", retryable=False)
+    for attempt in range(2):
+        if not factor_id:
+            break
+        try:
+            ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/mfa/issue_challenge",
+                               {"id": factor_id, "type": "totp", "force_fresh_challenge": False},
+                               referer=AUTH_ORIGIN + "/", step="mfa/issue_challenge")
+        except _RenewError:
+            pass
+        code = _totp_now(secret)
+        try:
+            resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/mfa/verify",
+                                      {"id": factor_id, "type": "totp", "code": code},
+                                      referer=AUTH_ORIGIN + "/mfa", flow=FLOW_MFA_VERIFY, step="mfa/verify")
+            return _json_of(resp), True
+        except _RenewError as e:
+            # 偶发卡在 30 秒窗口边界：等到下一个周期再试一次
+            if e.code in ("http_400", "http_401", "http_422") and attempt == 0:
+                time.sleep(30 - (time.time() % 30) + 1.0)
+                factor_id = _totp_factor_id(payload) or factor_id
                 continue
             raise
-    raise _RenewError("email_otp_failed", "邮箱验证码流程失败：" + (last_err or "未知原因"), retryable=True)
+    raise _RenewError("totp_factor_missing", "该账号开启了二次验证（2FA），但未能获取 TOTP 验证因子", retryable=False)
 
 
-def token_renew(email, password, secret, proxy=None, inbox=""):
-    """完整协议登录：邮箱 + 密码 + TOTP（+ 收件链接取邮箱验证码）→ 新的 accessToken。"""
+def token_renew(email, password, secret, proxy=None, inbox="", mode="password"):
+    """协议登录换新 Token：mode=password 走邮箱+密码+2FA；mode=email_otp 走纯邮箱验证码（收件链接自动取码，有 2FA 自动过 TOTP）。"""
     if not CURL_CFFI_OK:
         return {"ok": False, "code": "need_install",
                 "message": "缺少可选依赖 curl_cffi，请先安装（用于模拟浏览器 TLS 指纹）"}
@@ -1497,10 +1578,15 @@ def token_renew(email, password, secret, proxy=None, inbox=""):
     password = str(password or "")
     secret = str(secret or "").strip()
     inbox = str(inbox or "").strip()
+    mode = (str(mode or "password").strip().lower())
+    if mode not in ("password", "email_otp"):
+        mode = "password"
     if not email or "@" not in email or any(c in email for c in "\r\n"):
         return {"ok": False, "code": "bad_email", "message": "账号邮箱缺失或格式不正确"}
-    if not password:
-        return {"ok": False, "code": "password_missing", "message": "该账号没有保存密码，无法自动登录"}
+    if mode == "password" and not password:
+        return {"ok": False, "code": "password_missing", "message": "该账号没有保存密码，无法使用账号密码换新（可改用「纯验证码换新」）"}
+    if mode == "email_otp" and (not inbox or not re.match(r"^https?://", inbox, re.I)):
+        return {"ok": False, "code": "inbox_missing", "message": "纯验证码换新需要账号配置「收件链接」（发货格式第 4 列）用于自动读取邮箱验证码，请重新导入补全收件链接"}
     if proxy is None:
         proxy = PROXY or ""
 
@@ -1557,57 +1643,73 @@ def token_renew(email, password, secret, proxy=None, inbox=""):
                 continue
             ctx._raise(resp, "跟随 authorize", extra_retry=True)
 
-        # 4. 提交邮箱
+        # 4. 提交邮箱（提交前先抓一次收件箱基线，防止 OpenAI 自动发的新码在返回前到箱而被误判为旧码）
+        inbox_baseline = None
+        if inbox and re.match(r"^https?://", inbox, re.I):
+            try:
+                bt = _fetch_inbox_text(inbox)
+                inbox_baseline = set(_inbox_otp_candidates(bt, email, 0)) if bt else set()
+            except Exception:
+                inbox_baseline = None
         resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/authorize/continue",
                                   {"username": {"kind": "email", "value": email}},
                                   referer=AUTH_ORIGIN + "/log-in", flow=FLOW_AUTHORIZE_CONTINUE,
                                   step="authorize/continue")
+        email_submitted_at = time.time()
         email_payload = _json_of(resp)
         page = _page_type(email_payload) or _page_type({"url": landing})
         if page in ("add_phone", "add_phone_required"):
             raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
-        if page == "email_otp_verification":
-            methods = []
-            try:
-                methods = (email_payload.get("page") or {}).get("payload", {}).get("login_methods") or []
-            except Exception:
-                methods = []
-            has_password = any(isinstance(m, dict) and str(m.get("type") or "").lower() == "password" for m in methods)
-            if not has_password:
-                raise _RenewError("password_flow_unavailable", "该账号只提供邮箱验证码登录，未开放密码通道", retryable=False)
 
-        # 5. 提交密码
-        resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/password/verify", {"password": password},
-                                  referer=AUTH_ORIGIN + "/log-in/password", flow=FLOW_PASSWORD_VERIFY,
-                                  step="password/verify")
-        pwd_payload = _json_of(resp)
-        pwd_page = _page_type(pwd_payload)
-        if pwd_page in ("add_phone", "add_phone_required"):
-            raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
-
-        # 6. TOTP 2FA
-        factor_id = _totp_factor_id(pwd_payload)
-        verified = pwd_payload
-        if factor_id:
-            code = _totp_now(secret)
-            try:
-                ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/mfa/issue_challenge",
-                                   {"id": factor_id, "type": "totp", "force_fresh_challenge": False},
-                                   referer=AUTH_ORIGIN + "/", step="mfa/issue_challenge")
-            except _RenewError:
-                pass
-            resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/mfa/verify",
-                                      {"id": factor_id, "type": "totp", "code": code},
-                                      referer=AUTH_ORIGIN + "/mfa", flow=FLOW_MFA_VERIFY, step="mfa/verify")
-            verified = _json_of(resp)
-        elif pwd_page in ("mfa_challenge", "mfa_verify", "2fa"):
-            raise _RenewError("totp_factor_missing", "该账号开启了 2FA，但未保存 2FA 密钥，无法生成验证码", retryable=False)
-
-        # 6.5 邮箱验证码：若 OpenAI 要求输入邮箱验证码，用「收件链接」自动读取并提交
+        pwd_payload = {}
         otp_done = False
-        if _page_type(verified) in ("email_otp_verification", "email_verification"):
-            verified = _complete_email_otp(ctx, verified, email, device_id, inbox)
+        if mode == "email_otp":
+            # 纯验证码换新：不使用密码；OpenAI 提交邮箱后一般自动发码进入 email_otp_verification
+            verified = _complete_email_otp(ctx, email_payload, email, device_id, inbox,
+                                           baseline=inbox_baseline, not_before=email_submitted_at)
             otp_done = True
+            verified, _mfa2 = _mfa_verify_if_needed(ctx, verified, secret, force=True)
+            if _page_type(verified) in ("email_otp_verification", "email_verification"):
+                raise _RenewError("email_otp_state_stuck", "邮箱验证码提交后流程仍停留在邮箱验证页，请稍后重试", retryable=True)
+        else:
+            if page == "email_otp_verification":
+                methods = []
+                try:
+                    methods = (email_payload.get("page") or {}).get("payload", {}).get("login_methods") or []
+                except Exception:
+                    methods = []
+                has_password = any(isinstance(m, dict) and str(m.get("type") or "").lower() == "password" for m in methods)
+                if not has_password:
+                    if inbox:
+                        # 该账号只开放邮箱验证码登录且有收件链接：自动降级为纯验证码流程
+                        verified = _complete_email_otp(ctx, email_payload, email, device_id, inbox,
+                                                       baseline=inbox_baseline, not_before=email_submitted_at)
+                        otp_done = True
+                        verified, _ = _mfa_verify_if_needed(ctx, verified, secret, force=True)
+                    else:
+                        raise _RenewError("password_flow_unavailable", "该账号只开放邮箱验证码登录（无密码通道），请改用「纯验证码换新」模式", retryable=False)
+                else:
+                    verified = None
+            else:
+                verified = None
+
+            if verified is None:
+                # 5. 提交密码
+                resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/password/verify", {"password": password},
+                                          referer=AUTH_ORIGIN + "/log-in/password", flow=FLOW_PASSWORD_VERIFY,
+                                          step="password/verify")
+                pwd_payload = _json_of(resp)
+                pwd_page = _page_type(pwd_payload)
+                if pwd_page in ("add_phone", "add_phone_required"):
+                    raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
+                # 6. TOTP 2FA
+                verified, _mfa1 = _mfa_verify_if_needed(ctx, pwd_payload, secret, force=True)
+                # 6.5 邮箱验证码：若 OpenAI 要求输入邮箱验证码，用「收件链接」自动读取并提交
+                if _page_type(verified) in ("email_otp_verification", "email_verification"):
+                    verified = _complete_email_otp(ctx, verified, email, device_id, inbox,
+                                                   baseline=inbox_baseline, not_before=email_submitted_at)
+                    otp_done = True
+                    verified, _ = _mfa_verify_if_needed(ctx, verified, secret, force=True)
 
         # 7. workspace 选择（团队号）
         if _page_type(verified) == "workspace_select" or "workspace/select" in (_next_hop(verified) or ""):
@@ -1760,7 +1862,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/ping", "/"):
-            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set", "token-refresh", "inbox-otp"]})
+            self._json(200, {"ok": True, "name": "plus-trial-helper", "port": PORT, "features": ["trial-check", "image-gen", "chat", "memory-set", "token-refresh", "inbox-otp", "email-otp-renew"]})
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
@@ -1809,10 +1911,11 @@ class Handler(BaseHTTPRequestHandler):
             password = str(body.get("password") or "")
             secret = str(body.get("secret") or "").strip()
             inbox = str(body.get("inbox") or "").strip()
+            mode = str(body.get("mode") or "password").strip().lower()
             proxy = body.get("proxy")
             proxy = "" if proxy is False else (str(proxy) if isinstance(proxy, str) and proxy.strip() else None)
             try:
-                result = token_renew(email, password, secret, proxy, inbox)
+                result = token_renew(email, password, secret, proxy, inbox, mode=mode)
             except Exception as e:  # 兜底：不让单个异常打断服务
                 result = {"ok": False, "code": "upstream_error", "retryable": True,
                           "message": "本地服务异常：" + _short(str(e) or type(e).__name__, 120)}
