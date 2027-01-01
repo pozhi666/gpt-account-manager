@@ -301,6 +301,7 @@ button{font-family:inherit}
 .fmt-tag.t2{color:var(--amber);background:var(--amber-soft)}
 .fmt-tag.t3{color:var(--violet);background:var(--violet-soft)}
 .fmt-tag.t4{color:var(--blue);background:var(--blue-soft)}
+.fmt-tag.t5{color:var(--red);background:var(--red-soft)}
 .fmt-sep{font:600 12px var(--font-mono);color:var(--text-3)}
 
 .footnote{margin:16px 4px 0;font-size:12px;color:var(--text-3);display:flex;gap:8px;align-items:flex-start;line-height:1.65}
@@ -342,6 +343,7 @@ button{font-family:inherit}
 .field-value{flex:1;min-width:0;font-size:12.5px;font-weight:500;color:var(--text);word-break:break-all;font-family:var(--font-mono);line-height:1.5}
 .field-value.plain{font-family:var(--font-sans);word-break:normal;overflow-wrap:anywhere}
 .field-value .dots{letter-spacing:.08em;color:var(--text-2)}
+.field-value .inbox-link{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .field-actions{display:flex;gap:2px;flex:none}
 .mini-btn{
   width:28px;height:28px;border-radius:8px;border:none;background:transparent;color:var(--text-3);
@@ -568,6 +570,7 @@ button{font-family:inherit}
   <symbol id="i-gift" viewBox="0 0 24 24"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></symbol>
   <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></symbol>
 </svg>
 
 <div class="bg-decor" aria-hidden="true"></div>
@@ -652,9 +655,10 @@ button{font-family:inherit}
         <span class="fmt-tag t1">邮箱</span><span class="fmt-sep">----</span>
         <span class="fmt-tag t2">密码</span><span class="fmt-sep">----</span>
         <span class="fmt-tag t3">2FA 密钥</span><span class="fmt-sep">----</span>
-        <span class="fmt-tag t4">Token</span>
+        <span class="fmt-tag t4">收件链接</span><span class="fmt-sep">----</span>
+        <span class="fmt-tag t5">Token (at)</span>
       </div>
-      <p style="margin-top:10px;font-size:12px;color:var(--text-3)">每行一个账号，也可以直接把 .txt 文件拖进窗口</p>
+      <p style="margin-top:10px;font-size:12px;color:var(--text-3)">新发货格式（含收件链接）和旧格式（4 列不带收件链接）都能导入；每行一个账号，也可以直接把 .txt 文件拖进窗口</p>
     </div>
   </section>
 
@@ -678,14 +682,14 @@ button{font-family:inherit}
     <div class="modal-head">
       <div>
         <h3 class="modal-title" id="pasteTitle">粘贴文本导入</h3>
-        <p class="modal-desc">每行一个账号，格式：邮箱----密码----2FA 密钥----Token（也支持仅 邮箱----密码）</p>
+        <p class="modal-desc">每行一个账号，格式：邮箱----密码----2FA 密钥----收件链接----Token（也兼容旧格式 4 列不带收件链接，或仅 邮箱----密码）</p>
       </div>
       <button class="icon-btn" id="pasteClose" title="关闭" style="width:32px;height:32px">
         <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
       </button>
     </div>
     <div class="modal-body">
-      <textarea class="paste-area" id="pasteArea" spellcheck="false" autocomplete="off" placeholder="example.one+abc12@icloud.com----P@ssw0rd!----JBSWY3DPEHPK3PXP----eyJhbGciOiJSUzI1NiIs..."></textarea>
+      <textarea class="paste-area" id="pasteArea" spellcheck="false" autocomplete="off" placeholder="example.one+abc12@icloud.com----P@ssw0rd!----JBSWY3DPEHPK3PXP----https://收件链接...----eyJhbGciOiJSUzI1NiIs..."></textarea>
       <div class="paste-hint">
         <span id="pasteCount">粘贴内容后将自动识别</span>
         <span>相同邮箱会覆盖更新原有记录</span>
@@ -969,6 +973,7 @@ function loadState(){
             email: String(a.email),
             password: a.password || '',
             secret: a.secret || '',
+            inbox: a.inbox || '',
             token: a.token || '',
             addedAt: a.addedAt || Date.now(),
             online: (a.online && typeof a.online === 'object') ? a.online : null,
@@ -1147,6 +1152,13 @@ function copyText(text, label){
 /* 简版凭证格式：邮箱----密码----Token */
 function simpleLine(a){
   return a.email + '----' + (a.password || '') + '----' + (a.token || '');
+}
+/* 完整凭证格式（号商发货格式）：邮箱----密码----2FA密钥----收件链接----Token（无收件链接时省略该列） */
+function fullLine(a){
+  var parts = [a.email, a.password || '', a.secret || ''];
+  if(a.inbox) parts.push(a.inbox);
+  parts.push(a.token || '');
+  return parts.join('----');
 }
 
 /* ================= 渲染：统计 / 筛选 ================= */
@@ -1410,6 +1422,7 @@ function renderDrawer(){
     fieldHTML('账号', esc(a.email), copyBtn('email', '复制账号')) +
     fieldHTML('密码', pwdShown ? esc(a.password || '—') : '<span class="dots">' + pwdDots + '</span>', toggleBtn('password', pwdShown) + copyBtn('password', '复制密码')) +
     fieldHTML('2FA 密钥', secShown ? esc(a.secret || '—') : '<span class="dots">•••• •••• •••• ••••</span>', toggleBtn('secret', secShown) + copyBtn('secret', '复制密钥')) +
+    fieldHTML('收件链接', a.inbox ? '<span class="inbox-link" title="' + esc(a.inbox) + '">' + esc(a.inbox) + '</span>' : '<span class="muted-dash">未提供</span>', (a.inbox && /^https?:\/\//i.test(a.inbox) ? '<button class="mini-btn" data-drawer-act="open-inbox" title="在新标签页打开收件链接">' + ic('external') + '</button>' : '') + (a.inbox ? copyBtn('inbox', '复制收件链接') : '')) +
   '</div>';
 
   /* 实时验证码 */
@@ -1489,7 +1502,7 @@ function renderDrawer(){
     '<button class="btn danger" data-drawer-act="delete">' + ic('trash') + '<span>删除账号</span></button>' +
     '<div class="foot-right">' +
       '<button class="btn ghost" data-drawer-act="copy-simple" title="复制简版凭证：邮箱----密码----Token">' + ic('zap') + '<span>复制简版</span></button>' +
-      '<button class="btn ghost" data-drawer-act="copy-all" title="复制完整凭证：邮箱----密码----2FA密钥----Token">' + ic('copy') + '<span>复制完整</span></button>' +
+      '<button class="btn ghost" data-drawer-act="copy-all" title="复制完整凭证：邮箱----密码----2FA密钥----收件链接----Token">' + ic('copy') + '<span>复制完整</span></button>' +
       '<button class="btn primary" data-drawer-act="close"><span>完成</span></button>' +
     '</div>';
 }
@@ -2051,8 +2064,8 @@ async function renewForAccount(a){
     var resp = await trialHelperFetch('/api/token-refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: a.email, password: a.password, secret: a.secret })
-    }, 240000);
+      body: JSON.stringify({ email: a.email, password: a.password, secret: a.secret, inbox: a.inbox || '' })
+    }, 320000);
     try{ data = await resp.json(); }catch(_){ data = null; }
     if(!data) return { err: '本地服务返回异常（HTTP ' + resp.status + '）' };
   }catch(err){
@@ -2159,7 +2172,7 @@ function renewSectionHTML(a){
   var canBtn = !!a.password && !working && !renewBusy;
   var info = '';
   if(working){
-    info = '<span class="check-state">正在自动登录换新 Token…</span><span class="check-sub">邮箱 + 密码 + 2FA 全流程协议登录，通常 10~30 秒</span>';
+    info = '<span class="check-state">正在自动登录换新 Token…</span><span class="check-sub">邮箱 + 密码 + 2FA 全流程协议登录' + (a.inbox ? '；若被要求邮箱验证码会自动从收件链接取码（最多等约 1~2 分钟）' : '') + '</span>';
   } else if(!a.password){
     info = '<span class="badge muted"><span>无法自动换新</span></span><span class="check-sub">该账号没有保存密码，无法自动登录（导入时可带上密码列）</span>';
   } else if(r && r.state === 'ok'){
@@ -2171,7 +2184,8 @@ function renewSectionHTML(a){
     info = '<span class="badge warn"><span class="dot"></span><span>上次换新失败</span></span>' +
       '<span class="check-sub">' + esc(r.msg || '换新失败') + ' · ' + fmtDateTime(r.at) + '</span>';
   } else {
-    info = '<span class="check-state muted">尚未换新</span><span class="check-sub">用保存的账号密码 + 2FA 自动登录，换一枚新 Token（旧 Token 仍有效时也可提前换新）</span>';
+    var otpHint = a.inbox ? '已配置收件链接，被要求邮箱验证码时自动取码' : '未配置收件链接：被要求邮箱验证码时无法自动取码（建议用新发货格式重新导入）';
+    info = '<span class="check-state muted">尚未换新</span><span class="check-sub">用保存的账号密码 + 2FA 自动登录换新 Token；' + otpHint + '</span>';
   }
   return '<div class="sec">' +
     '<div class="sec-title">' + ic('refresh') + '<span>换新 Token（自动登录）</span></div>' +
@@ -2179,7 +2193,7 @@ function renewSectionHTML(a){
       '<button class="btn subtle" data-drawer-act="renew" ' + (canBtn ? '' : 'disabled') + ' style="height:32px;padding:0 11px;font-size:12px">' +
         (working ? ic('refresh', 'spin') + '<span>登录中…</span>' : ic('refresh') + '<span>账号密码换新</span>') + '</button>' +
     '</div>' +
-    '<p class="check-note">通过 OpenAI 登录接口（chatgpt.com / auth.openai.com）用该账号自己的凭证登录换取新 Token；密码与 2FA 密钥只在本机使用，不会上传到任何第三方。同一 IP 频繁登录可能触发风控，批量换新请使用顶栏按钮（自动限速）。</p>' +
+    '<p class="check-note">通过 OpenAI 登录接口（chatgpt.com / auth.openai.com）用该账号自己的凭证登录换取新 Token；若被要求邮箱验证码，会自动打开「收件链接」读取验证码并提交。密码、2FA 密钥与收件链接只在本机使用，不会上传到任何第三方。同一 IP 频繁登录可能触发风控，批量换新请使用顶栏按钮（自动限速）。</p>' +
   '</div>';
 }
 
@@ -2471,6 +2485,7 @@ function downloadImgResult(){
 /* ================= 导入 / 导出 / 删除 ================= */
 function normSecret(s){ return String(s || '').replace(/\s+/g, '').toUpperCase(); }
 function looksLikeToken(s){ return String(s || '').indexOf('.') !== -1 && String(s || '').length > 40; }
+function looksLikeUrl(s){ return /^https?:\/\/\S+$/i.test(String(s || '').trim()); }
 function parseAccountLine(line){
   line = String(line || '').trim();
   if(!line || line.charAt(0) === '#') return null;
@@ -2482,15 +2497,25 @@ function parseAccountLine(line){
   var email = parts[0];
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
   var password = parts[1] || '';
-  var secret = '', token = '';
-  if(parts.length === 3){
-    if(looksLikeToken(parts[2])) token = parts[2];
-    else secret = normSecret(parts[2]);
-  } else if(parts.length >= 4){
-    secret = normSecret(parts[2]);
-    token = parts.slice(3).join('----').trim();
+  var secret = '', inbox = '', token = '';
+  // 支持两种发货格式：
+  //   旧：邮箱----密码----2FA密钥----Token
+  //   新：邮箱----密码----2FA密钥----收件链接----at(即 Token)
+  var tail = parts.slice(2).filter(function(x){ return x !== ''; });
+  var idx = 0;
+  if(tail.length && !looksLikeUrl(tail[0]) && !looksLikeToken(tail[0])){
+    secret = normSecret(tail[0]);
+    idx = 1;
   }
-  return { email: email, password: password, secret: secret, token: token };
+  for(; idx < tail.length; idx++){
+    var v = tail[idx];
+    if(looksLikeUrl(v) && !inbox){ inbox = v; continue; }
+    if(looksLikeToken(v) && !token){ token = v; continue; }
+    if(!inbox && !token){ inbox = v; continue; }   // 非 http 的收件标识也当作收件链接列
+    if(!token){ token = v; continue; }
+    if(!inbox){ inbox = v; }
+  }
+  return { email: email, password: password, secret: secret, inbox: inbox, token: token };
 }
 function parseText(text){
   var valid = [], bad = [];
@@ -2515,12 +2540,14 @@ function applyImport(list){
       cur.password = item.password;
       cur.secret = item.secret;
       cur.token = item.token;
+      if(item.inbox) cur.inbox = item.inbox;
+      if(!cur.inbox) cur.inbox = '';
       if(changed){ cur.online = null; cur.trial = null; }
       updated++;
     } else {
       state.accounts.push({
         id: item.email, email: item.email, password: item.password,
-        secret: item.secret, token: item.token, addedAt: now, online: null, trial: null
+        secret: item.secret, inbox: item.inbox || '', token: item.token, addedAt: now, online: null, trial: null
       });
       added++;
     }
@@ -2549,7 +2576,7 @@ function handleFiles(fileList){
   });
   Promise.all(jobs).then(function(texts){
     var res = parseText(texts.join('\n'));
-    if(!res.valid.length){ toast('未识别到有效账号，请检查文件格式是否为「邮箱----密码----2FA密钥----Token」', 'error'); return; }
+    if(!res.valid.length){ toast('未识别到有效账号，请检查文件格式是否为「邮箱----密码----2FA密钥----收件链接----Token」', 'error'); return; }
     applyImport(res.valid);
     if(res.bad.length) toast('已忽略 ' + res.bad.length + ' 行无法识别的内容', 'error');
   });
@@ -2562,9 +2589,7 @@ function copySimpleAll(){
 }
 function exportTxt(){
   if(!state.accounts.length){ toast('还没有账号可导出', 'error'); return; }
-  var text = state.accounts.map(function(a){
-    return [a.email, a.password, a.secret, a.token].join('----');
-  }).join('\n');
+  var text = state.accounts.map(fullLine).join('\n');
   var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
   var url = URL.createObjectURL(blob);
   var d = new Date();
@@ -2797,6 +2822,11 @@ function bindEvents(){
         else toast('该账号没有可用的 2FA 密钥', 'error');
       }
       else if(kind === 'promo-id') copyText(el.dataset.promo || '', '活动 ID');
+      else if(kind === 'inbox') copyText(a.inbox || '', '收件链接');
+      return;
+    }
+    if(act === 'open-inbox'){
+      if(a.inbox && /^https?:\/\//i.test(a.inbox)) window.open(a.inbox, '_blank', 'noopener');
       return;
     }
     if(act === 'copy-simple'){
@@ -2804,7 +2834,7 @@ function bindEvents(){
       return;
     }
     if(act === 'copy-all'){
-      copyText([a.email, a.password, a.secret, a.token].join('----'), '全部凭证');
+      copyText(fullLine(a), '完整凭证（邮箱----密码----2FA密钥----收件链接----Token）');
       return;
     }
     if(act === 'check'){ checkSingle(a.id); return; }
@@ -2930,6 +2960,7 @@ else init();
 /* 暴露少量内部函数，便于自动化测试（不影响正常使用） */
 window.__gptmgr = {
   parseText: parseText,
+  fullLine: fullLine,
   totpAt: totpAt,
   totpAtTime: function(secret, ms){ return totpAt(secret, Math.floor(ms / 30000)); },
   decodeJwt: decodeJwt,

@@ -24,6 +24,7 @@ import base64
 import json
 import os
 import random
+import re
 import sys
 import time
 import urllib.error
@@ -1114,14 +1115,281 @@ def _resolve_url(url, base=AUTH_ORIGIN):
     return text
 
 
-def token_renew(email, password, secret, proxy=None):
-    """完整协议登录：邮箱 + 密码 + TOTP → 新的 accessToken。"""
+# ---------- 收件链接：读取 OpenAI 邮箱验证码 ----------
+_OTP_JUNK = {"000000", "111111", "123456", "654321", "999999", "202123", "353740", "101010", "010101"}
+_OTP_KEYWORDS = ("openai", "chatgpt", "verification code", "login code", "one-time", "one time",
+                 "temporary", "verification", "验证码", "認証コード", "確認コード", "ログインコード")
+
+
+def _otp_noise_codes(email):
+    bad = set(_OTP_JUNK)
+    em = str(email or "").lower()
+    if "@" in em:
+        for part in re.findall(r"\d+", em):
+            if len(part) == 6:
+                bad.add(part)
+            elif len(part) > 6:
+                for i in range(len(part) - 5):
+                    bad.add(part[i:i + 6])
+    return bad
+
+
+def _decode_html_text(raw):
+    import html as _html
+    t = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", str(raw or ""))
+    t = re.sub(r"(?is)<[^>]+>", " ", t)
+    try:
+        t = _html.unescape(t)
+    except Exception:
+        pass
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _extract_otp_codes(raw_text, email=""):
+    """从文本/HTML/JSON 里提取候选 6 位邮箱验证码（优先语义匹配），去重返回。"""
+    raw = str(raw_text or "")
+    if not raw:
+        return []
+    low = raw.lower()
+    if not any(k in low for k in _OTP_KEYWORDS):
+        return []
+    plain = _decode_html_text(raw)
+    bad = _otp_noise_codes(email)
+    codes = []
+
+    def add(c):
+        if c and len(c) == 6 and c.isdigit() and c not in bad and c not in codes:
+            codes.append(c)
+
+    # JSON 字段：{"code": "123456"} / "otp" / "verification_code"
+    for m in re.finditer(r'"(?:code|otp|verification_code|email_code)"\s*:\s*"?(\d{6})"?', raw, re.I):
+        add(m.group(1))
+    # 语义上下文：verification code ... 123456
+    for m in re.finditer(r"(?i)(?:verification code|login code|one[-\s]?time code|temporary code|code is|code:|验证码|認証コード|確認コード|ログインコード)[^0-9]{0,60}(\d{6})(?!\d)", plain):
+        add(m.group(1))
+    for m in re.finditer(r"(?i)(?<!\d)(\d{6})(?!\d)[^0-9]{0,40}(?:is your|verification|验证码|認証コード)", plain):
+        add(m.group(1))
+    # HTML 模板里大字/Lucida 区块里的 6 位
+    for m in re.finditer(r"(?is)(?:Lucida Console|letter-spacing|font-size:\s*(?:2[4-9]|[3-9]\d)px|endif\s*\]\s*-->)[^0-9]{0,120}?(\d{6})(?!\d)", raw):
+        add(m.group(1))
+    if not codes:
+        m = re.search(r"(?i)(?:chatgpt|openai|verification|temporary)[^0-9]{0,200}?(?<!\d)(\d{6})(?!\d)", plain)
+        if m:
+            add(m.group(1))
+    if not codes:
+        # 兜底：独立的 6 位（前提：文本命中验证邮件关键词）
+        for m in re.finditer(r"(?<!\d)(\d{6})(?!\d)", plain):
+            c = m.group(1)
+            if c in bad or c.startswith("000") or c.endswith("0000"):
+                continue
+            add(c)
+            if len(codes) >= 6:
+                break
+    return codes
+
+
+def _inbox_codes_from_html_cards(html, email, not_before=0):
+    """解析 icloud-api.top 这类「卡片式」收件页：.card > .su(主题) .dt(时间) .bd(正文)。"""
+    from email.utils import parsedate_to_datetime
+    import html as _html
+    cards = re.split(r'(?i)<div class="card"', html)[1:]
+    ranked = []
+    fallback = []
+    for card in cards:
+        su = re.search(r'(?is)class="su"[^>]*>([^<]+)', card)
+        dt = re.search(r'(?is)class="dt"[^>]*>([^<]+)', card)
+        subject = _html.unescape(su.group(1)).strip() if su else ""
+        ts = 0.0
+        if dt:
+            rawt = re.sub(r"\s*\([^)]*\)\s*$", "", _html.unescape(dt.group(1)).strip())
+            try:
+                ts = parsedate_to_datetime(rawt).timestamp()
+            except Exception:
+                ts = 0.0
+        low = subject.lower()
+        if any(k in low for k in ("new plan", "subscription", "receipt", "invoice", "payment",
+                                  "new sign-in", "new login", "security alert", "signed in", "プラン", "領収", "お支払い")) \
+                and "code" not in low and "コード" not in low:
+            continue
+        cs = _extract_otp_codes(card, email)
+        if cs:
+            fallback.append((ts, cs))
+            if not (not_before and ts and ts < not_before - 90):
+                ranked.append((ts, cs))
+    # 时间过滤后若一条都不剩，回退用全部（避免邮件服务器时区/时钟偏差导致全被过滤）；
+    # 旧验证码由调用方的 baseline 去重拦截
+    if not ranked:
+        ranked = fallback
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    out = []
+    for _ts, cs in ranked:
+        for c in cs:
+            if c not in out:
+                out.append(c)
+    return out
+
+
+def _parse_iso_ts(s):
+    raw = str(s or "").strip()
+    if not raw:
+        return 0.0
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _json_otp_list(data, email, not_before=0):
+    """解析 [{time:..., otp:...}] / {"messages":[...]} 等结构化 JSON 列表，按时间从新到旧返回码。"""
+    items = []
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        for k in ("data", "items", "messages", "results", "list", "codes", "otps"):
+            if isinstance(data.get(k), list):
+                items = data[k]
+                break
+        else:
+            items = [data]
+    ranked = []
+    bad = _otp_noise_codes(email)
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        code = str(it.get("otp") or it.get("code") or it.get("verification_code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code or "") or code in bad:
+            continue
+        ts = _parse_iso_ts(it.get("time") or it.get("received_at") or it.get("receivedAt") or it.get("created_at") or it.get("createdAt"))
+        ranked.append((ts, code))
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    out = []
+    for ts, c in ranked:
+        if not_before and ts and ts < not_before - 90:
+            continue
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def _inbox_otp_candidates(text, email="", not_before=0):
+    raw = str(text or "")
+    if not raw.strip():
+        return []
+    t = raw.lstrip()
+    if t[:1] in "{[":
+        try:
+            return _json_otp_list(json.loads(t), email, not_before)
+        except Exception:
+            pass
+    if 'class="card"' in raw:
+        return _inbox_codes_from_html_cards(raw, email, not_before)
+    t = raw.lstrip()
+    if t[:1] in "{[":
+        try:
+            blob = json.dumps(json.loads(t), ensure_ascii=False)
+            return _extract_otp_codes(blob, email)
+        except Exception:
+            pass
+    return _extract_otp_codes(raw, email)
+
+
+def _fetch_inbox_text(url, timeout=20):
+    """读取收件链接内容（先走系统代理，失败再直连）。"""
+    headers = {"User-Agent": UA, "Accept": "text/html,application/json,text/plain,*/*",
+               "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}
+    try:
+        st, _h, raw = _http("GET", url, headers, None, timeout=timeout)
+        if st != 0 and raw:
+            return raw.decode("utf-8", "replace")
+    except Exception:
+        pass
+    try:
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        rq = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+        with op.open(rq, timeout=timeout) as r:
+            return r.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def _poll_inbox_otp(inbox, email="", not_before=0, baseline=None, timeout=95):
+    """轮询收件链接直到拿到新验证码。返回 (code, err)。"""
+    inbox = str(inbox or "").strip()
+    if not inbox:
+        return "", "no_inbox"
+    if not re.match(r"^https?://", inbox, re.I):
+        return "", "bad_inbox"
+    baseline = set(baseline or ())
+    deadline = time.time() + max(10, int(timeout))
+    last = []
+    while time.time() < deadline:
+        text = _fetch_inbox_text(inbox)
+        cands = _inbox_otp_candidates(text, email, not_before)
+        if cands:
+            last = cands
+            for c in cands:
+                if c not in baseline:
+                    return c, ""
+        time.sleep(2.0)
+    # 超时：若收件箱里只有「基线里）的码，不强行使用；给出明确错误
+    if last:
+        return "", "no_new_code"
+    return "", "otp_timeout"
+
+
+def _complete_email_otp(ctx, verified, email, device_id, inbox):
+    """登录被要求邮箱验证码：请求发码 → 从收件链接读取 → 提交验证。返回新的状态 payload。"""
+    if not inbox:
+        raise _RenewError("email_otp_required",
+                          "该账号此次登录被 OpenAI 要求输入「邮箱验证码」，但账号没有收件链接（发货格式第 4 列），无法自动取码；请用新格式重新导入该账号", retryable=True)
+    base_text = _fetch_inbox_text(inbox)
+    baseline = set(_inbox_otp_candidates(base_text, email, 0)) if base_text else set()
+    send_url = AUTH_ORIGIN + "/api/accounts/email-otp/send"
+    last_err = ""
+    for attempt in range(2):
+        sent_at = time.time()
+        try:
+            if attempt == 0:
+                hop = _next_hop(verified)
+                hopped = False
+                if hop and "email-otp/send" in hop:
+                    r = ctx.req("GET", _resolve_url(hop), ctx._nav_headers(AUTH_ORIGIN + "/email-verification", True), allow_redirects=True)
+                    hopped = int(getattr(r, "status_code", 0) or 0) < 400
+                if not hopped:
+                    ctx.post_auth_json(send_url, {"device_id": device_id, "email": email},
+                                       referer=AUTH_ORIGIN + "/email-verification", step="email-otp/send")
+            else:
+                ctx.post_auth_json(send_url, {"device_id": device_id, "email": email},
+                                   referer=AUTH_ORIGIN + "/email-verification", step="email-otp/send")
+        except _RenewError as e_send:
+            last_err = e_send.message
+        code, ierr = _poll_inbox_otp(inbox, email, sent_at, baseline, timeout=95)
+        if not code:
+            last_err = last_err or ("收件链接里没读到新的验证码（%s）" % ierr)
+            continue
+        try:
+            resp = ctx.post_auth_json(AUTH_ORIGIN + "/api/accounts/email-otp/validate", {"code": code},
+                                      referer=AUTH_ORIGIN + "/email-verification",
+                                      flow="email_otp_validate", step="email-otp/validate")
+            return _json_of(resp)
+        except _RenewError as e_val:
+            last_err = e_val.message
+            # 验证码错误/过期：再试一次（重新发码 + 取新码）
+            if e_val.code in ("http_400", "http_401", "http_422"):
+                continue
+            raise
+    raise _RenewError("email_otp_failed", "邮箱验证码流程失败：" + (last_err or "未知原因"), retryable=True)
+
+
+def token_renew(email, password, secret, proxy=None, inbox=""):
+    """完整协议登录：邮箱 + 密码 + TOTP（+ 收件链接取邮箱验证码）→ 新的 accessToken。"""
     if not CURL_CFFI_OK:
         return {"ok": False, "code": "need_install",
                 "message": "缺少可选依赖 curl_cffi，请先安装（用于模拟浏览器 TLS 指纹）"}
     email = str(email or "").strip()
     password = str(password or "")
     secret = str(secret or "").strip()
+    inbox = str(inbox or "").strip()
     if not email or "@" not in email or any(c in email for c in "\r\n"):
         return {"ok": False, "code": "bad_email", "message": "账号邮箱缺失或格式不正确"}
     if not password:
@@ -1207,8 +1475,6 @@ def token_renew(email, password, secret, proxy=None):
                                   step="password/verify")
         pwd_payload = _json_of(resp)
         pwd_page = _page_type(pwd_payload)
-        if pwd_page in ("email_otp_verification", "email_verification"):
-            raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」（验证码发到邮箱收件箱），纯协议无法自动完成，请稍后再试", retryable=True)
         if pwd_page in ("add_phone", "add_phone_required"):
             raise _RenewError("phone_required", "该账号要求手机号验证，无法自动完成", retryable=False)
 
@@ -1227,10 +1493,14 @@ def token_renew(email, password, secret, proxy=None):
                                       {"id": factor_id, "type": "totp", "code": code},
                                       referer=AUTH_ORIGIN + "/mfa", flow=FLOW_MFA_VERIFY, step="mfa/verify")
             verified = _json_of(resp)
-            if _page_type(verified) in ("email_otp_verification", "email_verification"):
-                raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」（验证码发到邮箱收件箱，2FA 密钥解不了），纯协议无法自动完成，请稍后再试", retryable=True)
         elif pwd_page in ("mfa_challenge", "mfa_verify", "2fa"):
             raise _RenewError("totp_factor_missing", "该账号开启了 2FA，但未保存 2FA 密钥，无法生成验证码", retryable=False)
+
+        # 6.5 邮箱验证码：若 OpenAI 要求输入邮箱验证码，用「收件链接」自动读取并提交
+        otp_done = False
+        if _page_type(verified) in ("email_otp_verification", "email_verification"):
+            verified = _complete_email_otp(ctx, verified, email, device_id, inbox)
+            otp_done = True
 
         # 7. workspace 选择（团队号）
         if _page_type(verified) == "workspace_select" or "workspace/select" in (_next_hop(verified) or ""):
@@ -1276,7 +1546,14 @@ def token_renew(email, password, secret, proxy=None):
                 break
             host = urllib.parse.urlparse(current).netloc.lower()
             if "email-verification" in current:
-                raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」（验证码发到邮箱收件箱），纯协议无法自动完成，请稍后再试", retryable=True)
+                if not otp_done:
+                    verified = _complete_email_otp(ctx, verified, email, device_id, inbox)
+                    otp_done = True
+                    hop2 = _next_hop(verified)
+                    if hop2:
+                        current = _resolve_url(hop2)
+                        continue
+                raise _RenewError("email_otp_required", "该账号此次登录被 OpenAI 要求输入「邮箱验证码」，自动取码未完成，请稍后再试", retryable=True)
             resp = ctx.req("GET", current, ctx._nav_headers("https://chatgpt.com/", host.endswith("auth.openai.com")),
                            allow_redirects=False)
             status = int(getattr(resp, "status_code", 0) or 0)
@@ -1416,10 +1693,11 @@ class Handler(BaseHTTPRequestHandler):
             email = str(body.get("email") or "").strip()
             password = str(body.get("password") or "")
             secret = str(body.get("secret") or "").strip()
+            inbox = str(body.get("inbox") or "").strip()
             proxy = body.get("proxy")
             proxy = "" if proxy is False else (str(proxy) if isinstance(proxy, str) and proxy.strip() else None)
             try:
-                result = token_renew(email, password, secret, proxy)
+                result = token_renew(email, password, secret, proxy, inbox)
             except Exception as e:  # 兜底：不让单个异常打断服务
                 result = {"ok": False, "code": "upstream_error", "retryable": True,
                           "message": "本地服务异常：" + _short(str(e) or type(e).__name__, 120)}
